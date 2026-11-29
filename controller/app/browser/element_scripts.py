@@ -3,9 +3,10 @@
 By element_id a function here is sent through ``element_world.element_declaration``
 (or, for ``UPLOAD_UNMARK_SCRIPT``, as a world function of its own), so it runs in
 the page's isolated world, which the page's scripts cannot reach: nothing it calls
-can be replaced by them. By selector, ELEMENT_HAS_FOCUS_SCRIPT,
-ELEMENT_FOCUS_PLACE_SCRIPT, ELEMENT_ENABLED_SCRIPT, the FIELD_HOLD_* scripts and
-NAMED_FIELDS_SCRIPT run in the page's own world, on a locator or a handle of the
+can be replaced by them. A type's hold by selector, FOCUSED_FIELD_HOLD_SCRIPT and
+FOCUSED_FIELD_RELEASE_SCRIPT, runs there too, as a world function of its own. By
+selector, ELEMENT_HAS_FOCUS_SCRIPT, ELEMENT_FOCUS_PLACE_SCRIPT, ELEMENT_ENABLED_SCRIPT
+and NAMED_FIELDS_SCRIPT run in the page's own world, on a locator or a handle of the
 element it found, and
 FIELD_ATTRIBUTES_SCRIPT runs only there (the TOTP autofill's read of a candidate
 field); so do four scripts of other modules that start with DOM_JS,
@@ -43,7 +44,7 @@ FIELD_ATTRIBUTE_JS = "((read) => (el, name) => read.call(el, null, name))(Elemen
 # that input, so a walk up the tree that read it could be steered onto the
 # element it was looking for, or sent round the form and its control for good.
 # Defines `dom`. Also run in the page's own world (a selector target's focus
-# check, enabled check, hold and approval read, the TOTP autofill's read of a candidate field, a selector's click
+# check, enabled check and approval read, the TOTP autofill's read of a candidate field, a selector's click
 # target, the pointer question, and a placed click's place and watch: the module docstring names them), where more
 # stands in for a property: a
 # document's named elements (with <img name="activeElement"> on the page,
@@ -84,6 +85,12 @@ DOM_JS = """const dom = (() => {
   const textSlot = getter(Text.prototype, 'assignedSlot');
   const control = getter(HTMLLabelElement.prototype, 'control');
   const editable = getter(HTMLElement.prototype, 'isContentEditable');
+  const inputType = getter(HTMLInputElement.prototype, 'type');
+  const frameDocuments = {
+    __proto__: null,
+    IFRAME: getter(HTMLIFrameElement.prototype, 'contentDocument'),
+    FRAME: getter(HTMLFrameElement.prototype, 'contentDocument'),
+  };
   const elementAll = method(Element.prototype, 'querySelectorAll');
   const fragmentAll = method(DocumentFragment.prototype, 'querySelectorAll');
   const documentAt = method(Document.prototype, 'elementFromPoint');
@@ -161,6 +168,27 @@ DOM_JS = """const dom = (() => {
       } catch (error) {
         return false;
       }
+    },
+    // Whether the element is an editing host: editable, where its parent in its own tree is no editable element (an
+    // editor at the top of a shadow root is one, though the host it is in is editable).
+    editingHost(el) {
+      if (!dom.editable(el)) return false;
+      const parent = parentNode.call(el);
+      return !parent || nodeType.call(parent) !== 1 || !dom.editable(parent);
+    },
+    // An input's type as the browser resolves it (one it does not know, `hidden ` with a space too, is text): null for
+    // what is no input.
+    inputType(el) {
+      try {
+        return inputType.call(el);
+      } catch (error) {
+        return null;
+      }
+    },
+    // The document of a frame (an iframe or a frame) this world can read: a same-origin one's. Null for any other.
+    frameDocument(el) {
+      const read = frameDocuments[dom.tag(el)];
+      return read ? read.call(el) : null;
     },
     // The elements under an element or a shadow root that match `css`.
     all: (root, css) => (nodeType.call(root) === 11 ? fragmentAll : elementAll)(root, css),
@@ -674,27 +702,56 @@ FIELD_ATTRIBUTES_SCRIPT = f"""(el) => {{
   return ({_FIELD_ATTRIBUTES_JS})(el);
 }}"""
 
+# A field's read, as a type's preview rule reads it (actions.preview_withheld_by): its own attributes and its kind, at
+# one moment. The kind is its tag (null for an element outside the HTML namespace, an SVG one), its input type as the
+# browser resolves it (null for what is no input), whether it is an editing host, and whether it matches :read-write
+# (a read-only or disabled field does not). The kind is apart from the attributes, which alone the name rule reads: a
+# tag such as OTP-INPUT names no secret. Defines `fieldRead`. Needs `dom`.
+_FIELD_READ_JS = f"""const fieldRead = (() => {{
+  const namespace = Object.getOwnPropertyDescriptor(Element.prototype, 'namespaceURI').get;
+  const attributes = {_FIELD_ATTRIBUTES_JS};
+  return (node) => ({{
+    attributes: attributes(node),
+    kind: {{
+      tag: namespace.call(node) === 'http://www.w3.org/1999/xhtml' ? dom.tag(node) : null,
+      input_type: dom.inputType(node),
+      editing_host: dom.editingHost(node),
+      read_write: dom.matches(node, ':read-write'),
+    }},
+  }});
+}})();"""
+# What a hold's observer hears beside the field's own attributes: contenteditable, which makes a node an editing host
+# and unmakes one. A list of its own, so the approval's read and the one-time-code autofill read what they read.
+_HELD_KIND_ATTRIBUTE_NAMES = ["contenteditable"]
+
 # A type's hold on the node its text goes to. Defines `held`.
-# take(el): the node keys go to while focus is in the element: the innermost focused element from the element's
-# root, through open shadow roots, where it is the element or inside it. Not a frame: keys sent then go to its
-# document's own focused node, which this document cannot hold. A blur or a focus on the node from then on says
+# take(el): by element_id, the node keys go to while focus is in the element: the innermost focused element from the
+# element's root, through open shadow roots, where it is the element or inside it. Not a frame: keys sent then go to
+# its document's own focused node, which the element ids name nothing in. By selector (no element), the node keys go
+# to (keyed). A blur or a focus on the node from then on says
 # focus left it, though it came back (a field whose key sent focus to a password field, whose own key sent it back).
 # So does a focusin in the node's own open shadow root: focus that goes from the node into its shadow tree and back
 # fires neither a blur nor a focus on it (both ends of the move are the node, seen from outside the tree), and a
 # move into a root further down passes through that root too. A root the node has only since the take was heard by
-# nothing, so it says the same. Each listener goes on and comes off on its own: by selector they are put on with what
-# the page has made of EventTarget.prototype, and one that threw as it went on ended the take with those before it
-# left on the node, and as it came off left those after it. A hold one of whose listeners did not go on cannot hear
-# every move, and says focus left; a release whose removal of one threw takes the others off and then throws.
-# read(hold): the node's own attributes, as field_reads_secret reads them, while it is still the innermost focused
-# element of its root, focus never left it and the page changed none of those attributes; else null. One the page
-# took out of its document is no root's focused element. A change of one is heard by an observer taken with the
-# hold (bound as the script sets itself up, as DOM_JS is), and each read takes its pending records first: a field
-# made a password field by the text's first key and plain again by its last read plain at every read, and its
-# preview was kept. A change heard says secret from then on, though the attribute came back; an observer that cannot
-# be put on or asked says the same, and the release takes it off with the listeners. Run in the main world too, for
-# a selector target, on handles: the take on the element's, the read and the release on the hold's (see DOM_JS).
+# nothing, so it says the same. Each listener goes on and comes off on its own: one that threw as it went on ended the
+# take with those before it left on the node, and as it came off left those after it. A hold one of whose listeners
+# did not go on cannot hear every move, and says focus left; a release whose removal of one threw takes the others
+# off and then throws.
+# keyed(): the node keys sent now go to, as the browser's focus is: the innermost focused element of the document,
+# through open shadow roots and on into the document of each frame focus is in, where this world can read it (a
+# same-origin frame's, whose node the listeners and the observer reach as they do one of this document: Chromium 156,
+# measured). Null where it cannot (a cross-origin frame, a plugin).
+# read(hold): the node's read (fieldRead: its own attributes, as field_reads_secret reads them, and its kind), while
+# it is still the node keys go to, focus never left it and the page changed none of those
+# attributes, nor its contenteditable; else null. One the page took out of its document is no root's focused element.
+# A change of one is heard by an observer taken with the hold (bound as the script sets itself up, as DOM_JS is), and
+# each read takes its pending records first: a field made a password field by the text's first key and plain again by
+# its last read plain at every read, and its preview was kept; an editor whose page switched editing off for some of
+# the keys and on again read as an editing host at every read. A change heard says not read from then on, though the
+# attribute came back; an observer that cannot be put on or asked says the same, and the release takes it off with
+# the listeners.
 _HELD_FIELD_JS = f"""{DOM_JS}
+{_FIELD_READ_JS}
 const Observer = MutationObserver;
 const observe = Observer.prototype.observe;
 const takeRecords = Observer.prototype.takeRecords;
@@ -702,8 +759,8 @@ const disconnect = Observer.prototype.disconnect;
 const held = {{
   take(el) {{
     const hold = {{ node: null, root: null, target: el, left: false, listener: null, observer: null, renamed: false }};
-    const active = dom.focused(el);
-    if (!active || !dom.within(active, el) || dom.frame(active)) {{
+    const active = el ? dom.focused(el) : held.keyed();
+    if (!active || (el && (!dom.within(active, el) || dom.frame(active)))) {{
       return hold;
     }}
     hold.node = active;
@@ -718,11 +775,20 @@ const held = {{
     }}
     try {{
       hold.observer = new Observer(() => {{ hold.renamed = true; }});
-      observe.call(hold.observer, active, {{ attributes: true, attributeFilter: {json.dumps(_FIELD_ATTRIBUTE_NAMES)} }});
+      const heard = {json.dumps([*_FIELD_ATTRIBUTE_NAMES, *_HELD_KIND_ATTRIBUTE_NAMES])};
+      observe.call(hold.observer, active, {{ attributes: true, attributeFilter: heard }});
     }} catch (error) {{
       hold.renamed = true;
     }}
     return hold;
+  }},
+  keyed() {{
+    let active = dom.focused(document);
+    while (active && dom.frame(active)) {{
+      const inner = dom.frameDocument(active);
+      active = inner && dom.focused(inner);
+    }}
+    return active || null;
   }},
   // The nodes the hold's listeners go on, each with its event: the node's blur and focus, its shadow root's focusin.
   listened(hold) {{
@@ -733,8 +799,8 @@ const held = {{
   read(hold) {{
     const node = hold.node;
     if (!node || hold.left || held.wasRenamed(hold)) return null;
-    if (dom.shadowRoot(node) !== hold.root || dom.focused(node) !== node) return null;
-    return ({_FIELD_ATTRIBUTES_JS})(node);
+    if (dom.shadowRoot(node) !== hold.root || held.keyed() !== node) return null;
+    return fieldRead(node);
   }},
   // Whether the page changed one of the attributes read since the take: heard, or still in the observer's queue.
   wasRenamed(hold) {{
@@ -767,27 +833,8 @@ const held = {{
   }},
 }};"""
 
-# By selector the hold is a handle of the page's, taken on the locator's element: read, then read once more as it
-# is released (the handle is then given back). The release is in a finally: a read that throws (in the main world
-# a page can have replaced what it calls) left the hold's listeners on the node.
-FIELD_HOLD_TAKE_SCRIPT = f"""(el) => {{
-  {_HELD_FIELD_JS}
-  return held.take(el);
-}}"""
-FIELD_HOLD_READ_SCRIPT = f"""(hold) => {{
-  {_HELD_FIELD_JS}
-  return held.read(hold);
-}}"""
-FIELD_HOLD_RELEASE_SCRIPT = f"""(hold) => {{
-  {_HELD_FIELD_JS}
-  try {{
-    return held.read(hold);
-  }} finally {{
-    held.release(hold);
-  }}
-}}"""
-# By element_id the hold is the world's, kept under a nonce (the registry's fieldHolds, made here: a registry an
-# earlier version made has none). Taking it answers its first read. Both are reads, which the world sends again
+# The hold is the world's, kept under a nonce (the registry's fieldHolds, made here: a registry an earlier version
+# made has none). Taking it answers its first read. Both are reads, which the world sends again
 # when an answer is lost: a second take under the nonce reads the hold the first took, and a second release finds
 # none and answers null, as for a node that lost focus. The hold keeps the element, so the release finds it by its
 # id though the page has taken it out of the document. The hold leaves the registry, and its listeners the node, in
@@ -809,6 +856,18 @@ ELEMENT_FIELD_RELEASE_SCRIPT = f"""(el, nonce, registry) => {{
     held.release(hold);
   }}
 }}"""
+# By selector the same hold, taken in the world with no element, on the node keys go to: world functions of their own
+# (element_ids.FocusedField), which name no element.
+FOCUSED_FIELD_HOLD_SCRIPT = f"(nonce) => ({ELEMENT_FIELD_HOLD_SCRIPT})(null, nonce, {ELEMENT_REGISTRY_SCRIPT})"
+FOCUSED_FIELD_RELEASE_SCRIPT = f"(nonce) => ({ELEMENT_FIELD_RELEASE_SCRIPT})(null, nonce, {ELEMENT_REGISTRY_SCRIPT})"
+
+# What the closed-root read (element_world.PageWorld.closed_shadow_root) runs in the element ids' world, its answer
+# kept by reference: the node a type's hold under the nonce holds, or null where there is no such hold or it holds none.
+CLOSED_ROOT_NODE_SCRIPT = f"""(nonce) => {{
+  const registry = {ELEMENT_REGISTRY_SCRIPT};
+  const hold = registry.fieldHolds && registry.fieldHolds.get(nonce);
+  return (hold && hold.node) || null;
+}}"""
 
 # What an approval reads of the element its type names, before the type runs: every field the text could go to from
 # there. No node has focus for the text yet, so there is none to hold; the type's focus can put the text in the
@@ -826,14 +885,6 @@ ELEMENT_FIELD_RELEASE_SCRIPT = f"""(el, nonce, registry) => {{
 NAMED_FIELDS_SCRIPT = f"""(el) => {{
   {DOM_JS}
   const noText = ['hidden', 'checkbox', 'radio', 'button', 'submit', 'reset', 'image', 'file', 'range', 'color'];
-  const typeOf = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'type').get;
-  const inputType = (node) => {{
-    try {{
-      return typeOf.call(node);
-    }} catch (error) {{
-      return '';
-    }}
-  }};
   // A form control takes text by what it is alone: every input in an editor is editable, a hidden one or a checkbox
   // too. What is no form control takes text where it is editable, and in an editor only its editing host and what in
   // it carries a field's name, by an attribute other than id, are read: counted each, the blocks of an editor with
@@ -842,14 +893,10 @@ NAMED_FIELDS_SCRIPT = f"""(el) => {{
   // no editable element: an editor at the top of a shadow root is one, though the host it is in is editable (it
   // takes focus and the text itself), where asked across the root it was not, and was not read.
   const naming = {json.dumps(_NAMING_ATTRIBUTES)};
-  const editingHost = (node) => {{
-    const parent = dom.parent(node);
-    return !parent || dom.type(parent) !== 1 || !dom.editable(parent);
-  }};
   const takesText = (node, itself) =>
     dom.matches(node, 'input, textarea, select')
-      ? dom.tag(node) !== 'INPUT' || !noText.includes(inputType(node))
-      : dom.editable(node) && (itself || editingHost(node) || naming.some((name) => dom.fieldAttr(node, name) !== null));
+      ? dom.tag(node) !== 'INPUT' || !noText.includes(dom.inputType(node))
+      : dom.editable(node) && (itself || dom.editingHost(node) || naming.some((name) => dom.fieldAttr(node, name) !== null));
   const fields = new Set();
   let frame = false;
   const look = (node, itself = false) => {{

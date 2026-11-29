@@ -25,7 +25,9 @@ inside ``ACTION_TIMEOUT_MS`` must not take it from the calls beside it.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import secrets
 from collections import OrderedDict
 from dataclasses import dataclass
 from functools import lru_cache
@@ -265,6 +267,64 @@ class PageWorld:
                 raise
             logger.debug("element ids: calling the world again after: %s", error_text_for_log(exc))
             return await self._call(page, declaration, args, timeout_ms, setup=setup, keep_session=keep_session)
+
+    async def closed_shadow_root(self, page: "Page", finder: str, nonce: str, *, within_ms: int) -> bool | None:
+        """Whether the node a type's hold under ``nonce`` holds in the world has a closed shadow root, by the
+        browser's own account of the node over this page's session: ``DOM.describeNode`` (depth 0, pierced) lists the
+        node's own shadow roots, and one of type ``closed`` says so; an open root, and the ``user-agent`` one of an
+        input or a textarea, do not. A closed root shows the page nothing past its host, so no script, in either world,
+        can tell.
+
+        ``finder`` (element_scripts.CLOSED_ROOT_NODE_SCRIPT) answers the node by reference. None for no node, an error,
+        and no answer within ``within_ms``, one bound for the whole read, past which the session is left as it was
+        (``keep_session``). The objects the read made are a group of their own, released whatever ended the read, in
+        the background with a bound of its own: sent with what was left of the read's, a read that used it all sent
+        no release, and a page that answers nothing would hold its caller a second bound.
+        """
+        setup = _SetupBudget(asyncio.get_running_loop().time() + within_ms / 1000, within_ms)
+        group = f"{WORLD_NAME}-{secrets.token_hex(8)}"
+        cdp: CDPSession | None = None
+        try:
+            cdp, frame_id = await self._session(page, setup=setup, keep_session=True)
+            return await self._closed_root_of(cdp, frame_id, finder, nonce, group, setup)
+        except Exception as exc:
+            # Nothing read: the caller withholds what the answer would have let through.
+            logger.debug("element ids: the closed-root read answered nothing: %s", error_text_for_log(exc))
+            return None
+        finally:
+            if cdp is not None:
+                spawn_background_task(self._released(cdp, group, within_ms))
+
+    async def _closed_root_of(
+        self, cdp: "CDPSession", frame_id: str, finder: str, nonce: str, group: str, setup: _SetupBudget
+    ) -> bool | None:
+        bounded: dict[str, Any] = {"setup": setup, "keep_session": True}
+        world = await self._send(
+            cdp, "Page.createIsolatedWorld", {"frameId": frame_id, "worldName": WORLD_NAME}, **bounded
+        )
+        found = await self._send(
+            cdp,
+            "Runtime.callFunctionOn",
+            {
+                "functionDeclaration": finder,
+                "executionContextId": world["executionContextId"],
+                "arguments": [{"value": nonce}],
+                "returnByValue": False,
+                "objectGroup": group,
+            },
+            **bounded,
+        )
+        node = (found.get("result") or {}).get("objectId")
+        if found.get("exceptionDetails") or not node:
+            return None
+        described = await self._send(cdp, "DOM.describeNode", {"objectId": node, "depth": 0, "pierce": True}, **bounded)
+        return any(root.get("shadowRootType") == "closed" for root in described["node"].get("shadowRoots") or [])
+
+    async def _released(self, cdp: "CDPSession", group: str, within_ms: int) -> None:
+        """Release a read's object group, within ``within_ms``: a release that fails or does not answer is let go, and
+        its objects go with the page's document."""
+        with contextlib.suppress(Exception):
+            await self._send(cdp, "Runtime.releaseObjectGroup", {"objectGroup": group}, within_ms, keep_session=True)
 
     async def _call(
         self,

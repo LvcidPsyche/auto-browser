@@ -101,6 +101,30 @@ class TraceRedactionTests(unittest.TestCase):
 
         self.assertNotIn(SECRET_TEXT, _trace_text(trace))
 
+    def test_a_text_the_controller_withheld_is_not_called_sensitive_in_the_decision(self) -> None:
+        # The decision's copy said `sensitive: true` for a text the agent never marked, where the controller withheld
+        # it on its own: it now carries the execution's own flag and reason, and the text stays hidden everywhere.
+        for reason in ("secret_field", "not_a_text_field", "not_read"):
+            execution = {
+                "target": {"selector": "#f", "text_redacted": True, "text_redacted_reason": reason},
+                "before": {"url": "https://example.com/", "text": SECRET_TEXT},
+                "after": {"url": "https://example.com/", "text_preview": SECRET_TEXT},
+            }
+            with self.subTest(reason=reason):
+                trace = TraceEnvelope.from_agent_result(
+                    contract_hash="h",
+                    result=_agent_result(
+                        decision={"action": "type", "selector": "#f", "text": SECRET_TEXT}, execution=execution
+                    ),
+                )
+
+                decision = _event(trace, "model_decision").payload["decision"]
+                acted = _event(trace, "action").payload
+                self.assertNotIn("sensitive", decision)
+                self.assertEqual((decision["text_redacted"], decision["text_redacted_reason"]), (True, reason))
+                self.assertNotIn("sensitive", json.dumps(acted))
+                self.assertNotIn(SECRET_TEXT, _trace_text(trace))
+
     def test_ordinary_typed_text_is_kept(self) -> None:
         trace = TraceEnvelope.from_agent_result(
             contract_hash="h",
@@ -117,6 +141,19 @@ class TraceRedactionTests(unittest.TestCase):
         )
 
         self.assertEqual([event.event_type for event in trace.events], ["action"])
+
+    def test_approval_required_type_with_secret_or_unread_field_redacts_trace_decision_text(self) -> None:
+        for field_read in ("secret", "unread"):
+            with self.subTest(field_read=field_read):
+                trace = TraceEnvelope.from_agent_result(
+                    contract_hash="h",
+                    result=_agent_result(
+                        decision={"action": "type", "selector": "#pin", "text": SECRET_TEXT, "sensitive": False},
+                        execution={"status": "approval_required", "approval": {"id": "a1", "field_read": field_read}},
+                    ),
+                )
+                self.assertNotIn(SECRET_TEXT, _trace_text(trace))
+                self.assertTrue(trace.verify_chain())
 
     def test_url_tokens_are_scrubbed_from_the_observation_and_the_final_observation(self) -> None:
         url = f"https://app.example.com/cb?access_token={URL_TOKEN}#id_token={URL_TOKEN}"

@@ -24,6 +24,19 @@ import textwrap
 from datetime import datetime, timezone
 from typing import Any
 
+from .browser.services.actions import NOT_A_TEXT_FIELD, NOT_READ, SECRET_FIELD, SENSITIVE
+
+# What the script says of a type's text it does not write, by why the record withheld it (text_redacted_reason): the
+# caller's mark, or the controller's own reading of the field. A record with no reason the export knows (one an
+# earlier release wrote) says only that the text was withheld.
+_WITHHELD_TEXT_NOTES = {
+    SENSITIVE: "text was marked sensitive and redacted",
+    SECRET_FIELD: "text was withheld by the controller: its field reads as secret",
+    NOT_A_TEXT_FIELD: "text was withheld by the controller: its field is not a text field",
+    NOT_READ: "text was withheld by the controller: its field could not be read",
+}
+_WITHHELD_TEXT = "text was withheld"
+
 # How many audit events one export reads. The log is read newest first, so a
 # session with more events than this loses its oldest ones; the script says so.
 EXPORT_EVENT_LIMIT = 5000
@@ -156,7 +169,9 @@ def _action_to_code(action: str, details: dict[str, Any]) -> str | None:
         # Use placeholder if text was redacted
         if target.get("text_redacted"):
             text = "<REDACTED>"
-            fill_notes = (*notes, "text was marked sensitive and redacted")
+            reason = target.get("text_redacted_reason")
+            note = _WITHHELD_TEXT_NOTES.get(reason, _WITHHELD_TEXT) if isinstance(reason, str) else _WITHHELD_TEXT
+            fill_notes = (*notes, note)
         else:
             text = target.get("text_preview", "")
             fill_notes = notes
