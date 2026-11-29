@@ -60,6 +60,17 @@ All notable changes to auto-browser are documented here.
 
 ### Fixed
 
+- **Docker publish workflow now isolates PR builds to `contents: read` and gates `workflow_dispatch` on `main` or
+  `v*` tags with green CI (`7b-1`).** Before, `pull_request` jobs shared write permissions with the publish job and
+  manual `workflow_dispatch` runs could push and attest `sha-*` images from unreviewed branches.
+- **`scripts/check_playwright_pins.py --installed` now verifies installed pip and npm Playwright versions against the
+  repository pins**, catching stale local `.venv` or `browser-node/node_modules` installs even when both sides share
+  the same stale Chromium revision.
+- **Benchmark & eval script reliability:** `benchmarks/webarena/run_stage0.py` now writes `run.json` after live
+  execution with the real status (`executed`/`skipped`/`failed`), passes `base_url="http://127.0.0.1"`, checks
+  observe/screenshot responses, saves screenshots and traces, and returns non-zero on failure;
+  `benchmarks/adapters/verifier_adapter.py` reads `auth_state.profile_name`; `ControllerEvalClient.run_spec()` always
+  closes its session in `finally`; and `scripts/fixture_live.py` uses exit code `77` for skipped runs instead of `0`.
 - **A shutdown that lands while a run's step, a returned run's end or a refusal is being written no longer leaves
   the job's record and its audit saying different things.** Before, a job stopped while a step was being recorded
   could read after the restart as interrupted on restart (`agent_job_interrupted_on_restart`) though its audit
