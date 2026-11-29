@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse
@@ -37,6 +38,30 @@ SHARE_POLL_LIMIT_DETAIL = "This share link is polled too often. Try again shortl
 SHARE_FRAME_WITHHELD_DETAIL = (
     "The frame is withheld: it could not be PII-scrubbed, and this controller shows no frame that was not."
 )
+
+
+def _scrub_share_url(url: object) -> object:
+    """Strip authority userinfo, query string, and fragment before returning a URL to unauthenticated share viewers.
+
+    Share viewers only need to see where the session is (scheme, host, path); stripping query and fragment
+    unconditionally prevents leaking OAuth codes, percent-encoded parameters, and `#access_token=...` fragments.
+    """
+    if not isinstance(url, str) or not url:
+        return url
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return ""
+    if not parts.scheme:
+        return ""
+    if parts.netloc:
+        host = parts.hostname or ""
+        host_fmt = f"[{host}]" if ":" in host else host
+        netloc = f"{host_fmt}:{port}" if port is not None else host_fmt
+    else:
+        netloc = ""
+    return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
 
 
 def create_share_router(*, manager: Any, share_manager: Any, settings: Any) -> APIRouter:
@@ -158,7 +183,7 @@ def create_share_router(*, manager: Any, share_manager: Any, settings: Any) -> A
         screenshot_path = observation.get("screenshot_path")
         answer = {
             "session": {"id": session_id},
-            "url": observation.get("url"),
+            "url": _scrub_share_url(observation.get("url")),
             "title": observation.get("title"),
             "screenshot_url": (
                 f"/share/{token}/screenshots/{Path(str(screenshot_path)).name}" if screenshot_path else None

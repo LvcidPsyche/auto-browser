@@ -58,8 +58,33 @@ All notable changes to auto-browser are documented here.
 - The stealth user-agent pool claims Chrome 159 and 158, and Edge 159, to match the Chromium 159 browser-node ships.
   It claimed Chrome 156 and 155, and Edge 156.
 
+### Upgrade notes
+
+- **Per-session `proxy_server` overrides are refused by default and removed from MCP `browser.create_session`.**
+  Operators who pass explicit `proxy_server` values on `POST /sessions` must list allowed targets in
+  `ALLOWED_PROXY_HOSTS` (exact `scheme://host[:port]`, `host:port`, or `host`, comma-separated; no wildcards;
+  `http`, `https`, and `socks5` schemes only—`socks5h` is refused because Chromium ignores it and routes direct).
+  MCP callers should select an operator-configured `proxy_persona` instead. Multi-operator deployments that enable
+  `PROXY_PERSONA_FILE` should also set `API_ADMIN_OPERATORS` so non-admin callers cannot create personas pointing
+  outside `ALLOWED_PROXY_HOSTS`. Operator-configured `DEFAULT_PROXY_SERVER` and `proxy_persona` entries keep
+  working without `ALLOWED_PROXY_HOSTS`.
+
 ### Fixed
 
+- **Explicit per-session `proxy_server` overrides now require `ALLOWED_PROXY_HOSTS`, never inherit default proxy
+  credentials, and are no longer exposed on MCP `browser.create_session`.** Before, `browser.create_session` in the
+  default `curated` MCP profile and `POST /sessions` forwarded arbitrary `proxy_server` URLs (such as cloud metadata
+  or internal hosts) without an allowlist check, and an explicit `proxy_server` without credentials silently fell back
+  to `DEFAULT_PROXY_USERNAME` and `DEFAULT_PROXY_PASSWORD`. Now `SessionCreation.create` refuses explicit
+  `proxy_server` unless it matches `ALLOWED_PROXY_HOSTS` (default empty), rejects embedded URL credentials,
+  whitespace/control chars, and unsupported `socks5h`, forwards only the canonicalized `scheme://host:port` to
+  Playwright, binds credentials strictly to their proxy source, strips `proxy_server`/`proxy_username`/`proxy_password`
+  from MCP `browser.create_session` (retaining `proxy_persona`), strips embedded credentials from persona API
+  summaries, and records credential-free `proxy_target` in `session_created` audit and witness metadata.
+- **`GET /share/{token}/observe` now strips authority credentials, query strings, and fragments from the returned
+  URL.** Before, shared view polls returned raw `session.page.url`, exposing OAuth query parameters (including
+  percent-encoded names) and `#access_token=...` fragments to unauthenticated share link viewers. The route now
+  returns only the credential-free scheme, host, port, and path.
 - **A shutdown that lands while a run's step, a returned run's end or a refusal is being written no longer leaves
   the job's record and its audit saying different things.** Before, a job stopped while a step was being recorded
   could read after the restart as interrupted on restart (`agent_job_interrupted_on_restart`) though its audit
