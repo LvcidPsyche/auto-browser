@@ -4,6 +4,16 @@ All notable changes to auto-browser are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- **`ISOLATED_TAKEOVER_PATH` takes `{port}` and `{session_id}`.** A takeover URL built with
+  `ISOLATED_TAKEOVER_PORT=none` or a fixed port carried nothing specific to the session, so every isolated
+  session handed out the same link and a proxy on 443 had no way to tell which container to forward to. With
+  `/vnc/{port}/vnc.html?autoconnect=true&resize=scale&path=vnc/{port}/websockify`, the proxy maps
+  `/vnc/<port>/` to that session's published port and noVNC's `path` follows the same route. `{port}` is the
+  published host port in every mode, including `none`, where it appears only in the path. Any other
+  placeholder, or an unpaired brace, is refused at startup beside the existing port check.
+
 ### Changed
 
 - **The seccomp profile for Chromium's sandbox follows moby's default as Docker Engine 29.10.0 ships it** (it was

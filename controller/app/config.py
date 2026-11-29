@@ -4,6 +4,7 @@ import os
 import posixpath
 import random
 import re
+import string
 from functools import lru_cache
 from pathlib import PurePosixPath
 from typing import Literal
@@ -198,6 +199,9 @@ class Settings(BaseSettings):
     isolated_browser_cpus: float = Field(0.0, alias="ISOLATED_BROWSER_CPUS")
     isolated_takeover_host: str = Field("127.0.0.1", alias="ISOLATED_TAKEOVER_HOST")
     isolated_takeover_scheme: str = Field("http", alias="ISOLATED_TAKEOVER_SCHEME")
+    # May carry {port} (the host port Docker published for the container's noVNC, always, even when the URL itself
+    # has no port) and {session_id}. A proxy that maps a path to a container needs one of them: with a bare path
+    # every isolated session hands out the same link, and a person can be sent to another session's browser.
     isolated_takeover_path: str = Field(
         "/vnc.html?autoconnect=true&resize=scale",
         alias="ISOLATED_TAKEOVER_PATH",
@@ -556,6 +560,23 @@ class Settings(BaseSettings):
         # Zero and negative stay valid: ARTIFACT_RETENTION_HOURS <= 0 means "keep forever".
         if isinstance(value, float) and not math.isfinite(value):
             raise ValueError(f"{info.field_name} must be a finite number, got {value!r}")
+        return value
+
+    @field_validator("isolated_takeover_path")
+    @classmethod
+    def _validate_takeover_path(cls, value: str) -> str:
+        # A typo here would otherwise fail at the first session, not at startup, which is where the port validator
+        # already puts it.
+        try:
+            names = {name for _, name, _, _ in string.Formatter().parse(value) if name is not None}
+        except ValueError as exc:
+            raise ValueError(f"ISOLATED_TAKEOVER_PATH is not a valid template: {exc}") from exc
+        unknown = names - {"port", "session_id"}
+        if unknown:
+            raise ValueError(
+                "ISOLATED_TAKEOVER_PATH may only use {port} and {session_id}, not "
+                + ", ".join("{" + name + "}" for name in sorted(unknown))
+            )
         return value
 
     @field_validator("isolated_takeover_port")
