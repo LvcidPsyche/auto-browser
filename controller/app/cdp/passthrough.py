@@ -17,7 +17,9 @@ import logging
 from collections.abc import AsyncIterator
 from typing import Any
 
+from .. import pii_secret_fields
 from ..browser_scripts import AB_ATTR_MAX, AB_MAX_ATTRIBUTES, ELEMENT_ASSETS_SCRIPT, cap_text, cap_url
+from ..pii_secret_fields import FIELD_ATTRIBUTES
 from ..utils import error_text_for_log, quoted_for_log
 
 logger = logging.getLogger(__name__)
@@ -108,14 +110,35 @@ def _check_params(method: str, params: Any) -> None:
             raise CDPParamsError(f"{method}'s {name!r} must be {_JSON_TYPE_NAMES[kind]}")
 
 
-def _names_a_password_field(attributes: list[Any]) -> bool:
-    pairs = zip(attributes[::2], attributes[1::2])
-    return any(str(name).lower() == "type" and str(value).strip().lower() == "password" for name, value in pairs)
+# The attributes a node's pairs are read for, by their names in any case: where its value attributes are, and what
+# those of FIELD_ATTRIBUTES hold.
+_READ_ATTRIBUTES = frozenset({"value", *FIELD_ATTRIBUTES})
+
+# Deterministic structural caps on raw CDP DOM inspection: high enough that ordinary large pages (5,000+ inputs)
+# stay 100% intact, while hostile DOMs (or single-node multi-namespace attribute floods) fail closed by blanking
+# remaining input values once either cap is reached.
+MAX_CDP_DOM_NODES = 25_000
+MAX_CDP_ATTR_CHECKS = 200_000
 
 
-def _blank_node_values(root: dict[str, Any]) -> None:
+def _fail_closed_dom_result(result: Any) -> None:
+    """Clear the entire CDP DOM result in place on structural cap overflow so no unread `contentDocument`,
+    `templateContent`, `shadowRoots`, or descendant input can retain an uninspected secret."""
+    if isinstance(result, dict):
+        result.clear()
+        result["truncated"] = True
+    elif isinstance(result, list):
+        result.clear()
+
+
+def _blank_node_values(root: dict[str, Any], *, max_steps: int = MAX_CDP_DOM_NODES) -> bool:
+    """Blank every `nodeValue` under `root`. Returns False if `max_steps` is exceeded."""
     stack: list[Any] = [root]
+    steps = 0
     while stack:
+        steps += 1
+        if steps > max_steps:
+            return False
         value = stack.pop()
         if isinstance(value, list):
             stack.extend(value)
@@ -123,32 +146,80 @@ def _blank_node_values(root: dict[str, Any]) -> None:
             if isinstance(value.get("nodeValue"), str):
                 value["nodeValue"] = ""
             stack.extend(value.values())
+    return True
 
 
 def _blank_typed_passwords(result: Any) -> None:
-    """Blank, in place, what a password field holds in a DOM read's result (NAV-31).
+    """Blank, in place, what a secret field holds in a DOM read's result (NAV-31).
 
     With ``pierce``, DOM.getDocument returns each input's user-agent shadow root, whose text is what was typed into
-    it: for a password field, the password. That text and the field's value attribute are blanked; every other
-    field keeps what it holds. A loop, not recursion: a page can nest its elements deeper than Python's stack.
+    it. That text and the field's value attribute are blanked for every element whose attributes read as a secret
+    field's (`password`, `pin`, `cvv`, `one-time-code`, etc.); every other field keeps what it holds. Bounded by
+    `MAX_CDP_DOM_NODES` and `MAX_CDP_ATTR_CHECKS` (counting every node, list item, and attribute pair visited):
+    if either structural cap is exceeded on a hostile DOM or attribute flood, the entire result is cleared fail-closed
+    immediately so no unread `contentDocument`, `templateContent`, or descendant can escape inspection.
     """
+    nodes_seen = 0
+    attr_checks = 0
     stack: list[Any] = [result]
     while stack:
         value = stack.pop()
         if isinstance(value, list):
+            nodes_seen += len(value)
+            if nodes_seen > MAX_CDP_DOM_NODES:
+                _fail_closed_dom_result(result)
+                return
             stack.extend(value)
             continue
         if not isinstance(value, dict):
             continue
+        nodes_seen += 1
+        if nodes_seen > MAX_CDP_DOM_NODES:
+            _fail_closed_dom_result(result)
+            return
         attributes = value.get("attributes")
-        if isinstance(attributes, list) and _names_a_password_field(attributes):
+        values: list[int] = []
+        named: list[Any] = []
+        if isinstance(attributes, list):
             for index in range(1, len(attributes), 2):
-                if str(attributes[index - 1]).lower() == "value":
+                attr_checks += 1
+                if attr_checks > MAX_CDP_ATTR_CHECKS:
+                    _fail_closed_dom_result(result)
+                    return
+                name = str(attributes[index - 1]).lower()
+                if name in _READ_ATTRIBUTES:
+                    if name == "value":
+                        values.append(index)
+                    else:
+                        named.append(attributes[index])
+        roots = [
+            root
+            for root in value.get("shadowRoots") or ()
+            if isinstance(root, dict) and root.get("shadowRootType") == "user-agent"
+        ]
+        if values or roots:
+            is_secret = False
+            seen_values: set[str] = set()
+            for raw in named:
+                if not raw:
+                    continue
+                text = str(raw)
+                if not text or text in seen_values:
+                    continue
+                seen_values.add(text)
+                if pii_secret_fields.names_a_secret(text):
+                    is_secret = True
+                    break
+            if is_secret:
+                for index in values:
                     attributes[index] = ""
-            for root in value.get("shadowRoots") or ():
-                if isinstance(root, dict) and root.get("shadowRootType") == "user-agent":
-                    _blank_node_values(root)
-        stack.extend(value.values())
+                for root in roots:
+                    if not _blank_node_values(root, max_steps=MAX_CDP_DOM_NODES):
+                        _fail_closed_dom_result(result)
+                        return
+        for key, child in value.items():
+            if key != "attributes" and isinstance(child, (dict, list)):
+                stack.append(child)
 
 
 # Domains allowed for element extraction (empty = all allowed)

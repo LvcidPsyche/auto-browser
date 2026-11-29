@@ -121,9 +121,9 @@ class ApprovalArgumentsTests(SpendBase):
             where("preview and digest" if sized.get("arguments_size") is not None else "spend digest")
             return decide(spec, arguments, **sized)
 
-        def whole(spec: Any, arguments: Any) -> str:
+        def whole(spec: Any, arguments: Any, **shown: Any) -> str:
             where("whole arguments")
-            return write_out(spec, arguments)
+            return write_out(spec, arguments, **shown)
 
         def file_digest(text: str) -> str:
             where("file digest")

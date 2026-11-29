@@ -16,7 +16,6 @@ from pathlib import Path
 import pytest
 
 from app import browser_scripts
-from app.browser.services.actions import BrowserActionService
 from app.browser_scripts import (
     AB_ATTR_MAX,
     AB_HREF_MAX,
@@ -35,10 +34,14 @@ EMOJI = "\U0001f600"
 # `%(...)s` slots take script sources; `%(case)s` is a JSON object describing the fake element and text node.
 _RUNNER = r"""
 const CASE = %(case)s;
+// The scripts read a field's attributes by Element.prototype's getAttributeNS, which here reads the fake's own.
+globalThis.Element = function () {};
+Element.prototype.getAttributeNS = function (namespace, name) { return this.getAttributeNS(namespace, name); };
 function fake(attrs, extra) {
   return Object.assign({
     tagName: 'INPUT', innerText: 'label', value: '', id: '', className: '',
     getAttribute: (name) => (name in attrs ? attrs[name] : null),
+    getAttributeNS: (namespace, name) => (namespace === null && name in attrs ? attrs[name] : null),
     getBoundingClientRect: () => ({ x: 1, y: 2, width: 30, height: 10 }),
   }, extra);
 }
@@ -191,7 +194,7 @@ def test_a_page_that_replaces_slice_gets_its_strings_through_the_script_but_not_
     found = out["bySelector"][0]
     assert len(found["value"]) == HUGE  # the page defeated the in-page cap, as the finding says
 
-    (shown,) = cap_found_elements([found], 0, lambda _field: False)
+    (shown,) = cap_found_elements([found], 0)
 
     assert len(shown["value"]) == AB_ATTR_MAX
     assert len(shown["id"]) == AB_ATTR_MAX
@@ -286,8 +289,8 @@ async def test_an_ordinary_result_passes_through_unchanged(tmp_path: Path) -> No
 
 
 def test_the_recap_tolerates_a_result_that_is_not_a_list_of_dicts() -> None:
-    assert cap_found_elements("x" * HUGE, 0, lambda _f: False) == browser_scripts.cap_url("x" * HUGE)
-    assert cap_found_elements([1, None, "s"], 0, lambda _f: False) == [1, None, "s"]
+    assert cap_found_elements("x" * HUGE, 0) == browser_scripts.cap_url("x" * HUGE)
+    assert cap_found_elements([1, None, "s"], 0) == [1, None, "s"]
 
 
 @needs_node
@@ -296,7 +299,7 @@ def test_a_long_attribute_cannot_push_the_secret_word_out_of_the_check() -> None
     out = _run(value="hunter2", attrs={"type": "text", "name": "x" * 120 + "password"})
 
     for mode in ("byText", "bySelector"):
-        (shown,) = cap_found_elements(out[mode], 0, BrowserActionService.is_sensitive_field)
+        (shown,) = cap_found_elements(out[mode], 0)
         assert shown["value"] is None
         assert shown["value_redacted"] is True
         assert "field" not in shown
@@ -309,28 +312,31 @@ def test_every_checked_attribute_keeps_its_secret_word_past_the_display_cap(attr
     out = _run(value="hunter2", attrs={"type": "text", attribute: "x" * 120 + "password"})
 
     for mode in ("byText", "bySelector"):
-        (shown,) = cap_found_elements(out[mode], 0, BrowserActionService.is_sensitive_field)
+        (shown,) = cap_found_elements(out[mode], 0)
         assert shown["value"] is None
         assert shown["value_redacted"] is True
         assert "field" not in shown
 
 
-def test_the_recap_hands_the_check_the_field_whole_up_to_the_bound_and_withholds_past_it() -> None:
+def test_the_recap_hands_the_check_the_field_whole_up_to_the_bound_and_withholds_past_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     seen: list[dict] = []
 
     def check(field: dict) -> bool:
         seen.append(dict(field))
         return False
 
+    monkeypatch.setattr(browser_scripts, "field_reads_secret", check)
     whole = {"tag": "input", "value": "v", "field": {"id": "x" * 120 + "password"}}
-    (shown,) = cap_found_elements([whole], 0, check)
+    (shown,) = cap_found_elements([whole], 0)
 
     assert seen == [{"id": "x" * 120 + "password"}]  # not cut to the display cap
     assert shown["value"] == "v"
 
     # Past the bound the check is not asked: the cut alone withholds the value.
     cut = {"tag": "input", "value": "v", "field": {"name": "n" * 5000}}
-    (shown,) = cap_found_elements([cut], 0, check)
+    (shown,) = cap_found_elements([cut], 0)
 
     assert len(seen) == 1
     assert shown["value"] is None
@@ -343,7 +349,7 @@ def test_an_attribute_longer_than_the_check_reads_withholds_the_value() -> None:
     out = _run(value="hunter2", attrs={"type": "text", "name": "x" * 5000 + "password"})
 
     for mode in ("byText", "bySelector"):
-        (shown,) = cap_found_elements(out[mode], 0, BrowserActionService.is_sensitive_field)
+        (shown,) = cap_found_elements(out[mode], 0)
         assert shown["value"] is None
         assert shown["value_redacted"] is True
 
@@ -353,6 +359,6 @@ def test_a_plain_field_with_ordinary_attributes_keeps_its_value() -> None:
     out = _run(value="jane", attrs={"type": "text", "name": "first-name", "placeholder": "First name"})
 
     for mode in ("byText", "bySelector"):
-        (shown,) = cap_found_elements(out[mode], 0, BrowserActionService.is_sensitive_field)
+        (shown,) = cap_found_elements(out[mode], 0)
         assert shown["value"] == "jane"
         assert "value_redacted" not in shown

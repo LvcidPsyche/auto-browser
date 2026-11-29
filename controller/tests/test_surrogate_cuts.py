@@ -28,6 +28,7 @@ function fake(tag, attrs, extra) {
   return Object.assign({
     tagName: tag.toUpperCase(), innerText: '', textContent: '', value: '', labels: [], disabled: false,
     getAttribute: (name) => (name in attrs ? attrs[name] : null),
+    getAttributeNS: (namespace, name) => (namespace === null && name in attrs ? attrs[name] : null),
     getBoundingClientRect: () => ({ x: 1, y: 2, width: 30, height: 10, top: 2 }),
     closest: () => null,
   }, extra);
@@ -35,7 +36,7 @@ function fake(tag, attrs, extra) {
 const button = fake('button', { 'aria-label': NAMES.interactable });
 const active = fake('input', { 'aria-label': NAMES.active, type: 'text' });
 const field = fake('input', { 'aria-label': NAMES.field, type: 'text' });
-const form = { getAttribute: () => null, querySelectorAll: () => [field] };
+const form = { getAttribute: () => null, getAttributeNS: () => null, querySelectorAll: () => [field] };
 globalThis.window = { getComputedStyle: () => ({ visibility: 'visible', display: 'block' }) };
 globalThis.document = {
   activeElement: active,

@@ -21,15 +21,30 @@ class VerificationResult(BaseModel):
     details: dict[str, Any] = Field(default_factory=dict)
 
     def scrubbed(self) -> "VerificationResult":
-        """A copy that is safe to store: the trace's scrubbing applied to every field.
+        """A copy that is safe to store: the trace's scrubbing applied to what every field holds.
 
         The verifier copies raw observation values into its result (the URL, a matched condition's
         text), so a result is scrubbed before it is written to run.json, drift.json or a candidate's
         provenance and envelope. A caller that keeps the result in process may keep the original.
         """
-        from ..trace import _redact_sensitive
+        from ..trace import _redact_sensitive, _scrub_string, _scrub_strings
 
-        return type(self).model_validate(_redact_sensitive(self.model_dump(mode="json")))
+        own = self.model_dump(mode="json")
+        details = own.pop("details")
+        return type(self).model_validate({**_scrub_strings(own, _scrub_string), "details": _redact_sensitive(details)})
+
+
+CUT_TRACE_NOTE = (
+    "The trace exceeded structural redaction limits: unread values were withheld, so the verdict is unverified."
+)
+
+
+def verdict_on(trace: Any, verification: VerificationResult) -> VerificationResult:
+    """Return `verification`, or mark it unverified (`passed=None`, `confidence=0.0`) when `trace.read_cut` is True."""
+    if not getattr(trace, "read_cut", False):
+        return verification
+    notes = f"{verification.notes} {CUT_TRACE_NOTE}" if verification.notes else CUT_TRACE_NOTE
+    return verification.model_copy(update={"passed": None, "confidence": 0.0, "notes": notes})
 
 
 class VerifierAdapter(Protocol):

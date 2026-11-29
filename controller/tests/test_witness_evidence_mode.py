@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -162,6 +163,40 @@ KEPT_TARGETS = [
 @pytest.mark.parametrize("target", KEPT_TARGETS)
 def test_a_restricted_receipt_keeps_the_targets_real_callers_record(target: dict) -> None:
     assert WitnessPolicyEngine.redact_target(target, evidence_mode="restricted") == target
+
+
+# `totp` names a secret; the one record kept under it is the TOTP autofill's own, at the top of the target: the selector
+# it found the code's field by and how long the code was (press-after-totp above).
+NOT_THE_AUTOFILLS_RECORD = [
+    pytest.param({"key": "Enter", "totp": "123456"}, id="a-code"),
+    pytest.param(
+        {"key": "Enter", "totp": {"selector": "#otp", "code_length": 6, "code": "123456"}}, id="a-code-beside"
+    ),
+    pytest.param({"key": "Enter", "totp": {"selector": "#otp", "code_length": "123456"}}, id="a-code-as-its-length"),
+    pytest.param(
+        {"key": "Enter", "totp": {"selector": {"code": "123456"}, "code_length": 6}}, id="a-code-as-its-selector"
+    ),
+    pytest.param({"key": "Enter", "totp": {"code": "123456"}}, id="another-record"),
+    pytest.param({"nested": {"totp": {"selector": "#otp", "code_length": 6}}}, id="below-the-top"),
+]
+
+
+@pytest.mark.parametrize("target", NOT_THE_AUTOFILLS_RECORD)
+def test_a_restricted_receipt_withholds_a_totp_key_but_the_autofills_own_record(target: dict) -> None:
+    restricted = WitnessPolicyEngine.redact_target(target, evidence_mode="restricted")
+
+    assert "123456" not in json.dumps(restricted)
+    shown = restricted.get("nested", restricted)
+    assert shown["totp"] == "[REDACTED]"
+
+
+def test_a_restricted_receipt_keeps_a_copy_of_the_totp_autofills_record() -> None:
+    target = {"key": "Enter", "totp": {"selector": "#otp", "code_length": 6}}
+
+    restricted = WitnessPolicyEngine.redact_target(target, evidence_mode="restricted")
+    restricted["totp"]["selector"] = "#changed"
+
+    assert target["totp"] == {"selector": "#otp", "code_length": 6}
 
 
 def test_a_restricted_target_redacts_secret_named_keys_at_any_depth() -> None:

@@ -28,7 +28,6 @@ from ..approvals import CONTROLLER_SCOPE, ApprovalRequiredError, given_back_note
 from ..browser.element_ids import refuse_selector_hint
 from ..browser.page_read import MOVED_DETAIL, PAGE_READ_TIMEOUT_SECONDS, bounded, locked_read, start_read
 from ..browser.request_gate import block_summary
-from ..browser.services.actions import BrowserActionService
 from ..browser.services.diagnostics import checked_screenshot
 from ..browser_sandbox import browser_sandbox_status
 from ..browser_scripts import (
@@ -800,8 +799,11 @@ class McpToolGateway:
                 # Off the event loop, which serves every session: megabytes of arguments take seconds to
                 # write out, and the preview and the digest dump and hash them whole again.
                 def asked() -> tuple[str, tuple[BrowserActionDecision, str]]:
-                    whole = self._governed_call_arguments(spec, arguments)
-                    return whole, self._governed_call_decision(spec, arguments, arguments_size=len(whole))
+                    args = self._governed_call_args(arguments)
+                    shown = self._governed_call_shown(spec, arguments, args=args)
+                    whole = self._governed_call_arguments(spec, arguments, shown=shown)
+                    sized = {"arguments_size": len(whole), "shown": shown, "args": args}
+                    return whole, self._governed_call_decision(spec, arguments, **sized)
 
                 whole_arguments, (decision, reason) = await asyncio.to_thread(asked)
             # Only here, where the stand-in is built: the same fields from a
@@ -823,19 +825,36 @@ class McpToolGateway:
         )
 
     @staticmethod
-    def _governed_call_arguments(spec: ToolSpec, arguments: BaseModel) -> str:
+    def _governed_call_args(arguments: BaseModel) -> dict[str, Any]:
+        """A governed call's arguments as one dump, which its preview and its digest read (neither changes it)."""
+        return arguments.model_dump(mode="json", exclude={"session_id", "approval_id"}, exclude_none=True)
+
+    @staticmethod
+    def _governed_call_shown(
+        spec: ToolSpec, arguments: BaseModel, *, args: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """A governed call's arguments as the operator is shown them, credentials left out (preview_arguments)."""
+        return preview_arguments(spec.name, McpToolGateway._governed_call_args(arguments) if args is None else args)
+
+    @staticmethod
+    def _governed_call_arguments(spec: ToolSpec, arguments: BaseModel, *, shown: dict[str, Any] | None = None) -> str:
         """A governed call's whole arguments as the operator may view them: the preview's, uncut and indented.
 
         Credentials left out as in the preview (preview_arguments), and every
         character past ASCII written as its escape, so the text holds nothing
         hidden but the newlines of its indent.
         """
-        args = arguments.model_dump(mode="json", exclude={"session_id", "approval_id"}, exclude_none=True)
-        return json.dumps(preview_arguments(spec.name, args), sort_keys=True, indent=2, ensure_ascii=True)
+        shown = McpToolGateway._governed_call_shown(spec, arguments) if shown is None else shown
+        return json.dumps(shown, sort_keys=True, indent=2, ensure_ascii=True)
 
     @staticmethod
     def _governed_call_decision(
-        spec: ToolSpec, arguments: BaseModel, *, arguments_size: int | None = None
+        spec: ToolSpec,
+        arguments: BaseModel,
+        *,
+        arguments_size: int | None = None,
+        shown: dict[str, Any] | None = None,
+        args: dict[str, Any] | None = None,
     ) -> tuple[BrowserActionDecision, str]:
         """Stand-in decision for approving a governed tool call that is not a browser action.
 
@@ -854,7 +873,7 @@ class McpToolGateway:
         form is shorter, and counting that gave one call two totals. Without it
         the reason names only the tool, for a caller that needs only ``text``.
         """
-        args = arguments.model_dump(mode="json", exclude={"session_id", "approval_id"}, exclude_none=True)
+        args = McpToolGateway._governed_call_args(arguments) if args is None else args
         canonical = json.dumps(args, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         # surrogatepass: a value the tool's input does not type (harness.start_convergence's metadata) can hold a
         # lone surrogate, which UTF-8 refuses, and the caller was answered "utf-8". Any other text hashes as before.
@@ -865,7 +884,8 @@ class McpToolGateway:
             # line separator that ends a // comment reads as itself, not as the character it imitates.
             # Cut before it is escaped: what is shown is all that needs escaping, and escaping
             # megabytes first blocked the event loop for tens of seconds.
-            dumped = json.dumps(preview_arguments(spec.name, args), sort_keys=True, ensure_ascii=True)
+            shown = McpToolGateway._governed_call_shown(spec, arguments) if shown is None else shown
+            dumped = json.dumps(shown, sort_keys=True, ensure_ascii=True)
             preview = shown_code_points(_cut_between_characters(dumped, _APPROVAL_PREVIEW_CHARS))
             if len(dumped) > _APPROVAL_PREVIEW_CHARS:
                 preview = f"{preview}… ({arguments_size} characters in all: View all shows them)"
@@ -1246,7 +1266,7 @@ class McpToolGateway:
                     code="invalid_regex",
                     action="find_elements",
                 )
-            elements = cap_found_elements(elements, payload.context, BrowserActionService.is_sensitive_field)
+            elements = cap_found_elements(elements, payload.context)
             return {"session_id": payload.session_id, "query": payload.query, "elements": elements}
 
         elements = await self._read_in_world(
@@ -1258,7 +1278,7 @@ class McpToolGateway:
                 code="invalid_selector",
                 action="find_elements",
             )
-        elements = cap_found_elements(elements, 0, BrowserActionService.is_sensitive_field)
+        elements = cap_found_elements(elements, 0)
         return {"session_id": payload.session_id, "selector": payload.selector, "elements": elements}
 
     async def _drag_drop(self, payload: DragDropInput) -> dict[str, Any]:

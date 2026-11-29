@@ -17,7 +17,7 @@ from .trace import (
     _scrub_url_and_path,
     _scrub_urls_only,
 )
-from .verifier.base import VerificationResult, VerifierAdapter
+from .verifier.base import VerificationResult, VerifierAdapter, verdict_on
 from .verifier.programmatic import ProgrammaticVerifier
 
 
@@ -96,7 +96,10 @@ class SkillDriftMonitor:
                 _write_result(candidate_dir, result)
                 return result
 
-        verification = await self.verifier.verify(expected, trace)
+        if trace.read_cut:
+            verification = verdict_on(trace, VerificationResult(passed=None, confidence=0.0, notes=""))
+        else:
+            verification = verdict_on(trace, await self.verifier.verify(expected, trace))
         if verification.passed is True and not notes:
             status = "healthy"
         elif verification.passed is None and not notes:

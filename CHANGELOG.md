@@ -60,6 +60,15 @@ All notable changes to auto-browser are documented here.
 
 ### Fixed
 
+- **Secret field names are now judged by one unified linear rule across DOM reads, approvals, network headers,
+  witness receipts, run traces, and tool-call URL previews, and page scripts read attributes strictly in the null
+  namespace (`getAttributeNS(null, ...)`).** Before, separate surfaces checked different word lists (missing names
+  such as `cvv`, `pin`, `ssn`, `passwd`, `api_key`, `cc-csc`, and `one-time-code`), URL previews left `#fragment`
+  parameters unscrubbed, and non-null-namespace decoy attributes could shadow real field attributes under
+  `getAttribute`. All surfaces now share `pii_secret_fields` (with the 25-name plain allowlist such as `max_tokens`
+  and `next_page_token`, a 256-character fail-closed name cap, and deterministic structural caps on raw CDP DOM
+  nodes/attributes and trace item count/depth so ordinary large pages and multi-step runs stay intact while hostile
+  payloads fail closed).
 - **A shutdown that lands while a run's step, a returned run's end or a refusal is being written no longer leaves
   the job's record and its audit saying different things.** Before, a job stopped while a step was being recorded
   could read after the restart as interrupted on restart (`agent_job_interrupted_on_restart`) though its audit
