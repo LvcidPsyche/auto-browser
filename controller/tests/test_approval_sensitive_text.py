@@ -37,9 +37,9 @@ class SensitiveApprovalTextTests(unittest.IsolatedAsyncioTestCase):
         self.store = ApprovalStore(self.root)
         await self.store.startup()
 
-    async def request(self, action: BrowserActionDecision):
+    async def request(self, action: BrowserActionDecision, *, field_read: str = "unread"):
         return await self.store.create_or_reuse_pending(
-            session_id="session-1", kind="payment", reason="needs approval", action=action
+            session_id="session-1", kind="payment", reason="needs approval", action=action, field_read=field_read
         )
 
     async def test_the_text_is_not_stored_or_listed(self) -> None:
@@ -122,7 +122,7 @@ class SensitiveApprovalTextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.executable_action(approved).text, SECRET)
 
     async def test_non_sensitive_text_is_kept_for_the_approver_to_read(self) -> None:
-        approval = await self.request(typing("Hello team", sensitive=False))
+        approval = await self.request(typing("Hello team", sensitive=False), field_read="plain")
         self.assertEqual(approval.action.text, "Hello team")
 
 

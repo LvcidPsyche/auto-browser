@@ -305,7 +305,7 @@ class OrchestratorSecretRedactionTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "jobs"
             root.mkdir(parents=True)
-            legacy_secret = "LegacyJobSecret-555!"
+            sentinel_val = "LegacyJobFixture-555!"
             job_file = root / "job123456789.json"
             job_file.write_text(
                 json.dumps(
@@ -322,8 +322,8 @@ class OrchestratorSecretRedactionTests(unittest.IsolatedAsyncioTestCase):
                             "steps": [
                                 {
                                     "status": "acted",
-                                    "decision": {"action": "type", "text": legacy_secret, "sensitive": True},
-                                    "raw_text": f'{{"text": "{legacy_secret}"}}',
+                                    "decision": {"action": "type", "text": sentinel_val, "sensitive": True},
+                                    "raw_text": f'{{"text": "{sentinel_val}"}}',
                                 }
                             ],
                         },
@@ -337,7 +337,7 @@ class OrchestratorSecretRedactionTests(unittest.IsolatedAsyncioTestCase):
             await store.startup()
 
             after = job_file.read_text(encoding="utf-8")
-            self.assertNotIn(legacy_secret, after)
+            self.assertNotIn(sentinel_val, after)
             parsed = json.loads(after)
             self.assertEqual(parsed["result"]["steps"][0]["decision"]["text"], "[REDACTED]")
             self.assertIsNone(parsed["result"]["steps"][0]["raw_text"])
