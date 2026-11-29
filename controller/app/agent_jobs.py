@@ -84,11 +84,11 @@ class AgentJobStore:
         if not is_secret:
             return False
         changed = False
-        secret_text = decision.get("text")
-        if isinstance(secret_text, str) and secret_text and secret_text != "[REDACTED]":
+        typed_text = decision.get("text")
+        if isinstance(typed_text, str) and typed_text and typed_text != "[REDACTED]":
             decision["text"] = "[REDACTED]"
-            if len(secret_text) >= 4 and isinstance(decision.get("reason"), str) and secret_text in decision["reason"]:
-                decision["reason"] = decision["reason"].replace(secret_text, "[REDACTED]")
+            if len(typed_text) >= 4 and isinstance(decision.get("reason"), str) and typed_text in decision["reason"]:
+                decision["reason"] = decision["reason"].replace(typed_text, "[REDACTED]")
             changed = True
         if step.get("raw_text") is not None:
             step["raw_text"] = None
