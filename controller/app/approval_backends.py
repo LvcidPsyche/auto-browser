@@ -362,5 +362,16 @@ class SQLiteApprovalStore:
             )
             conn.commit()
 
+    async def vacuum(self) -> None:
+        """Compact the database so overwritten plaintext pages are purged after migration."""
+        await asyncio.to_thread(self._vacuum_sync)
+
+    def _vacuum_sync(self) -> None:
+        with closing(self._connect()) as conn:
+            conn.execute("VACUUM")
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
     def _connect(self) -> sqlite3.Connection:
-        return connect_sqlite(self.db_path, timeout=10, row_factory=sqlite3.Row)
+        conn = connect_sqlite(self.db_path, timeout=10, row_factory=sqlite3.Row)
+        conn.execute("PRAGMA secure_delete = ON")
+        return conn

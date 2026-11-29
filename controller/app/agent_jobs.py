@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 from collections.abc import Awaitable, Callable
 from contextvars import Context, copy_context
 from functools import partial
 from pathlib import Path
-from typing import TypeVar
+from typing import Any, TypeVar
 from uuid import uuid4
 
 from .audit import get_current_operator
@@ -63,6 +64,76 @@ class AgentJobStore:
 
     async def startup(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
+        await self._run_locked(None, self._scrub_legacy_job_secrets_sync)
+
+    @staticmethod
+    def _scrub_step_dict(step: dict[str, Any]) -> bool:
+        decision = step.get("decision")
+        if not isinstance(decision, dict):
+            return False
+        execution = step.get("execution") if isinstance(step.get("execution"), dict) else {}
+        target = execution.get("target") if isinstance(execution.get("target"), dict) else {}
+        approval = execution.get("approval") if isinstance(execution.get("approval"), dict) else {}
+        is_type = decision.get("action") == "type"
+        is_secret = (
+            bool(decision.get("sensitive"))
+            or execution.get("text_redacted") is True
+            or target.get("text_redacted") is True
+            or (is_type and approval.get("field_read") in ("secret", "unread"))
+        )
+        if not is_secret:
+            return False
+        changed = False
+        secret_text = decision.get("text")
+        if isinstance(secret_text, str) and secret_text and secret_text != "[REDACTED]":
+            decision["text"] = "[REDACTED]"
+            if len(secret_text) >= 4 and isinstance(decision.get("reason"), str) and secret_text in decision["reason"]:
+                decision["reason"] = decision["reason"].replace(secret_text, "[REDACTED]")
+            changed = True
+        if step.get("raw_text") is not None:
+            step["raw_text"] = None
+            changed = True
+        return changed
+
+    def _scrub_legacy_job_secrets_sync(self) -> None:
+        rewritten = 0
+        for path in sorted(self.root.glob("*.json")):
+            try:
+                text = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                logger.warning("agent job store: skipping unreadable job file %s: %s", path.name, type(exc).__name__)
+                continue
+            if '"sensitive"' not in text and '"text_redacted"' not in text and '"field_read"' not in text:
+                continue
+            try:
+                raw = json.loads(text)
+            except ValueError:
+                continue
+            if not isinstance(raw, dict):
+                continue
+            result = raw.get("result")
+            if not isinstance(result, dict):
+                continue
+            changed = False
+            steps = result.get("steps")
+            if isinstance(steps, list):
+                for step in steps:
+                    if isinstance(step, dict) and self._scrub_step_dict(step):
+                        changed = True
+            elif isinstance(result.get("decision"), dict):
+                if self._scrub_step_dict(result):
+                    changed = True
+            if changed:
+                try:
+                    atomic_write_text(path, json.dumps(raw, indent=2), mode=PRIVATE_FILE_MODE)
+                except OSError as exc:
+                    logger.warning(
+                        "agent job store: could not scrub legacy job %s: %s", path.name, error_text_for_log(exc)
+                    )
+                else:
+                    rewritten += 1
+        if rewritten:
+            logger.info("agent job store: scrubbed sensitive typed text from %d pre-1.19.1 job record(s)", rewritten)
 
     async def _run_locked(self, job_id: str | None, function: Callable[..., _T], *args: object) -> _T:
         """Run `function(*args)` in a worker thread under the store's lock, and hold the lock until the thread has ended.

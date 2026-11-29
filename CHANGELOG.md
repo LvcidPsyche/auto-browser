@@ -58,8 +58,34 @@ All notable changes to auto-browser are documented here.
 - The stealth user-agent pool claims Chrome 159 and 158, and Edge 159, to match the Chromium 159 browser-node ships.
   It claimed Chrome 156 and 155, and Edge 156.
 
+### Upgrade notes
+
+- **Orchestrator step results now redact typed secrets (`3-1`), reversing the earlier note that `decision` kept what
+  the model wrote (`CHANGELOG.md` 1.18.1).** Whenever a step is marked `sensitive=True`, its execution sets
+  `text_redacted=True`, or its approval read the field as `secret`/`unread`, `decision["text"]` is replaced with
+  `"[REDACTED]"` and `raw_text` is omitted before returning HTTP responses, writing `agent_steps.jsonl` /
+  `agent_runs.jsonl`, or storing job records. `AgentJobStore.startup()` scrubs pre-1.19.1 job JSON files; operators
+  who require retroactive scrubbing of older per-session `agent_steps.jsonl` / `agent_runs.jsonl` files should rotate
+  or remove historical session artifact directories.
+- **Approvals on secret/unread fields now store keyed digests on disk (`3-2`).** Non-`sensitive` `type` approvals
+  whose field read as `secret` or `unread` now store only a keyed HMAC digest in the approval file store and SQLite
+  (`PRAGMA secure_delete = ON`), keeping plaintext in memory only for 24 hours; pending or approved secret/unread
+  approvals from before a controller restart or migration will require re-requesting approval via the existing
+  `PermissionError` message.
+
 ### Fixed
 
+- **Orchestrator and agent job storage no longer persist plaintext typed secrets (`3-1`).** Before, `BrowserOrchestrator`
+  and `AgentJobQueue` wrote raw `decision["text"]` and `raw_text` to HTTP responses, `agent_steps.jsonl`,
+  `agent_runs.jsonl`, and job JSON files even when `sensitive=True` or `text_redacted=True`. Both now redact secret
+  typed text and drop `raw_text` before creating `AgentStepResult`, and `AgentJobStore.startup()` scrubs pre-upgrade
+  job records.
+- **Approval storage no longer persists plaintext passwords on secret/unread fields when `sensitive=False` (`3-2`).**
+  Before, `ApprovalStore._stored_action` hashed `action.text` only when `action.sensitive` was `True`, leaving
+  plaintext on disk and in SQLite for non-`sensitive` `type` approvals on `secret`/`unread` fields. Now all
+  secret/unread `type` approvals are stored as keyed digests, `_actions_match` and `_needs_held_text` match and
+  restore held text cleanly across reuse and `field_read` transitions, SQLite enables `PRAGMA secure_delete = ON`,
+  and startup migrates pre-1.19.1 plaintext secret/unread records with a one-time `VACUUM`.
 - **A shutdown that lands while a run's step, a returned run's end or a refusal is being written no longer leaves
   the job's record and its audit saying different things.** Before, a job stopped while a step was being recorded
   could read after the restart as interrupted on restart (`agent_job_interrupted_on_restart`) though its audit

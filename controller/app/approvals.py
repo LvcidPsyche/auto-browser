@@ -239,6 +239,7 @@ class ApprovalStore:
                 else:
                     self._primary = self.sqlite_store
         await self._key_stored_digests()
+        await self._digest_legacy_secret_texts()
         await self._sweep_arguments(startup=True)
 
     async def _catch_sqlite_up(self) -> None:
@@ -387,6 +388,47 @@ class ApprovalStore:
                 "for, turn AUTONOMOUS_APPROVALS off, or restore the key file",
                 rejections,
                 self.file_store.root / DIGEST_KEY_FILE,
+            )
+
+    async def _digest_legacy_secret_texts(self) -> None:
+        """At startup, digest plaintext `type` action texts stored by earlier versions on secret/unread fields."""
+        try:
+            async with self._lock:
+                rewritten = 0
+                for record in await self._primary.list():
+                    if not self._should_digest_action_text(record.action, record.field_read):
+                        continue
+                    digested = self._stored_action(record.action, field_read=record.field_read, already_stored=True)
+                    if digested == record.action:
+                        continue
+                    record.action = digested
+                    try:
+                        await self._write(record)
+                    except Exception as exc:
+                        logger.warning(
+                            "approval %s: could not digest legacy secret text: %s: %s",
+                            record.id,
+                            type(exc).__name__,
+                            error_text_for_log(exc),
+                        )
+                    else:
+                        rewritten += 1
+                if rewritten and self.sqlite_store is not None and self._primary is self.sqlite_store:
+                    try:
+                        await self.sqlite_store.vacuum()
+                    except Exception as exc:
+                        logger.warning(
+                            "approval store: SQLite VACUUM after secret-text migration failed: %s: %s",
+                            type(exc).__name__,
+                            error_text_for_log(exc),
+                        )
+        except Exception:
+            logger.exception("approval store: could not migrate legacy plaintext secret approval texts")
+            return
+        if rewritten:
+            logger.info(
+                "approval store: digested plaintext typed text on %d pre-1.19.1 secret/unread approval record(s)",
+                rewritten,
             )
 
     async def _sweep_arguments(self, *, startup: bool = False) -> None:
@@ -583,16 +625,20 @@ class ApprovalStore:
                 session_id=session_id, kind=kind, action=action, owner=owner, origin=origin
             )
             if existing is not None:
-                if action.sensitive and action.text:
+                read = _field_read_after(existing.field_read, field_read)
+                desired_action = self._stored_action(action, field_read=read)
+                if read != existing.field_read or desired_action != existing.action:
+                    existing.field_read = read
+                    existing.action = desired_action
+                    existing.updated_at = self._later_than(existing.updated_at)
+                    await self._persist(existing)
+                if self._needs_held_text(existing) and action.text:
                     # Its digest matched, so this is the text it binds: held again from now, or an approval
                     # whose text aged out (SENSITIVE_TEXT_RETENTION) could never be approved.
                     self._prune_sensitive_texts()
                     self._sensitive_texts[existing.id] = (action.text or "", time.monotonic())
-                read = _field_read_after(existing.field_read, field_read)
-                if read != existing.field_read:
-                    existing.field_read = read
-                    existing.updated_at = self._later_than(existing.updated_at)
-                    await self._persist(existing)
+                elif not self._needs_held_text(existing):
+                    self._sensitive_texts.pop(existing.id, None)
                 return existing
 
             now = utc_now()
@@ -604,7 +650,7 @@ class ApprovalStore:
                 created_at=now,
                 updated_at=now,
                 reason=reason,
-                action=self._stored_action(action),
+                action=self._stored_action(action, field_read=field_read),
                 observation=observation,
                 owner=owner,
                 origin=origin,
@@ -1042,7 +1088,7 @@ class ApprovalStore:
         matches only in a process that holds that key. A record the store does not hold yet (one asked for in this
         process) is kept under this process's key.
         """
-        if not self._keyed_by_this_process_alone:
+        if not self._keyed_by_this_process_alone or approval.action.action != "request_human_takeover":
             return approval
         try:
             stored = await self._primary.get(approval.id)
@@ -1066,17 +1112,26 @@ class ApprovalStore:
                 exc_info=exc,
             )
 
+    def _stored_records_match(self, a: BrowserActionDecision, b: BrowserActionDecision) -> bool:
+        """Compare two stored approval actions symmetrically across plain vs digested storage formats."""
+        a_keyed = self._keyed(a)
+        b_keyed = self._keyed(b)
+        a_digested = bool(a_keyed.text and a_keyed.text.startswith(SENSITIVE_TEXT_PREFIX))
+        b_digested = bool(b_keyed.text and b_keyed.text.startswith(SENSITIVE_TEXT_PREFIX))
+        if a_digested and not b_digested and b_keyed.text:
+            b_keyed = self._stored_action(b_keyed, field_read="secret")
+        elif b_digested and not a_digested and a_keyed.text:
+            a_keyed = self._stored_action(a_keyed, field_read="secret")
+        return a_keyed.model_dump(exclude=UNBOUND_FIELDS) == b_keyed.model_dump(exclude=UNBOUND_FIELDS)
+
     async def _operator_rejected(self, approval: ApprovalRecord) -> bool:
-        # Whatever the rejected record's origin: a rejection only ever restricts,
-        # and one stored before origin existed loads as an action approval, so
-        # comparing origins dropped every rejection an operator made before the upgrade.
-        # Both keyed (_keyed): a stand-in rejected before 1.18.0 was stored with its plain digest. One kept under a
-        # key that is gone matches nothing, as a sensitive text's digest matches nothing after a restart.
-        requested = self._keyed(approval.action).model_dump(exclude=UNBOUND_FIELDS)
+        # Whatever the rejected record's origin or field_read storage format (plain vs digested): a rejection only
+        # ever restricts, so a rejection stored as unread/secret still stops an autonomous approval after a plain read
+        # (and vice versa) within the same process.
         return any(
             other.kind == approval.kind
             and other.decided_via != "agent"
-            and self._keyed(other.action).model_dump(exclude=UNBOUND_FIELDS) == requested
+            and self._stored_records_match(other.action, approval.action)
             for other in await self.list(status="rejected", session_id=approval.session_id)
             # Controller scope is shared by every operator: only the same
             # requester's rejection counts, not another operator's.
@@ -1102,17 +1157,31 @@ class ApprovalStore:
                 return approval
         return None
 
-    def _stored_action(self, action: BrowserActionDecision) -> BrowserActionDecision:
-        """The action as an approval records it: a sensitive text, and a tool call's digest, only as a keyed digest.
+    @staticmethod
+    def _should_digest_action_text(action: BrowserActionDecision, field_read: ApprovalFieldRead) -> bool:
+        """Whether `action.text` must be stored only as a keyed digest (never plaintext on disk)."""
+        if not action.text:
+            return False
+        if action.sensitive:
+            return True
+        return action.action == "type" and field_read != "plain"
 
-        Approvals are written to APPROVAL_ROOT, listed by GET /approvals and the
-        approvals MCP tool, and shown to whoever approves. A `type` marked
-        sensitive (a password, a card number) was stored and served verbatim,
-        while the witness chain and action logs already redacted it.
+    def _stored_action(
+        self,
+        action: BrowserActionDecision,
+        *,
+        field_read: ApprovalFieldRead = "plain",
+        already_stored: bool = False,
+    ) -> BrowserActionDecision:
+        """The action as an approval records it: sensitive or non-plain-field typed text, and tool call stand-ins,
+        are stored only as keyed digests. Live caller input (`already_stored=False`) is ALWAYS hashed even if it
+        literally begins with `SENSITIVE_TEXT_PREFIX`, preventing forged-digest matching.
         """
-        if not (action.sensitive and action.text):
+        if not self._should_digest_action_text(action, field_read):
             return self._keyed(action)
-        digest = hmac.new(self._sensitive_text_key, action.text.encode("utf-8"), hashlib.sha256).hexdigest()
+        if already_stored and action.text and action.text.startswith(SENSITIVE_TEXT_PREFIX):
+            return action
+        digest = hmac.new(self._sensitive_text_key, (action.text or "").encode("utf-8"), hashlib.sha256).hexdigest()
         return action.model_copy(update={"text": f"{SENSITIVE_TEXT_PREFIX}{digest}"})
 
     def _keyed(self, action: BrowserActionDecision) -> BrowserActionDecision:
@@ -1180,9 +1249,9 @@ class ApprovalStore:
 
     @staticmethod
     def _needs_held_text(approval: ApprovalRecord) -> bool:
-        """Whether the approval stores a sensitive text's digest, so running it takes the text this process holds."""
+        """Whether the approval stores a text digest, so running it takes the plaintext this process holds in memory."""
         action = approval.action
-        return bool(action.sensitive and action.text and action.text.startswith(SENSITIVE_TEXT_PREFIX))
+        return bool(action.text and action.text.startswith(SENSITIVE_TEXT_PREFIX))
 
     def _held_text(self, approval: ApprovalRecord) -> str | None:
         self._prune_sensitive_texts()
@@ -1207,9 +1276,13 @@ class ApprovalStore:
         return self._actions_match(approval.action, action)
 
     def _actions_match(self, stored: BrowserActionDecision, requested: BrowserActionDecision) -> bool:
-        return self._keyed(stored).model_dump(exclude=UNBOUND_FIELDS) == self._stored_action(requested).model_dump(
-            exclude=UNBOUND_FIELDS
-        )
+        stored_keyed = self._keyed(stored)
+        if stored_keyed.text and stored_keyed.text.startswith(SENSITIVE_TEXT_PREFIX) and requested.text:
+            # Always hash live caller text unconditionally — never trust a caller-supplied prefix as a digest.
+            requested_cmp = self._stored_action(requested, field_read="secret")
+        else:
+            requested_cmp = self._stored_action(requested, field_read="plain")
+        return stored_keyed.model_dump(exclude=UNBOUND_FIELDS) == requested_cmp.model_dump(exclude=UNBOUND_FIELDS)
 
     def has_expired(self, approval: ApprovalRecord) -> bool:
         if approval.approved_expires_at is None:
