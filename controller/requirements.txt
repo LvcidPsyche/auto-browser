@@ -20,16 +20,16 @@ pydantic-settings==2.16.3
 pydantic==2.14.4
 typing-inspection==0.4.5
 click==8.5.1
-httpx==0.28.1
+httpx==0.29.0
 # Imported directly (url_safety maps a host through its UTS 46 table, as a browser does);
 # httpx, anyio and requests also need it.
 idna==3.20
-redis==8.1.0
+redis==8.2.0
 cryptography==50.0.2
 Pillow==13.0.0
 pytesseract==0.3.13
 docker==7.2.0
 prometheus-client==0.26.0
-pyotp==2.12.1
+pyotp==2.12.2
 apscheduler==3.11.3
 tomli==2.4.1; python_version < "3.11"
