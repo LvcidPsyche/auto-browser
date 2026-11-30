@@ -224,8 +224,67 @@ def _version_beside(browsers: Path) -> str:
         return f"unknown ({exc!r})"
 
 
-def check_installed(pip_browsers: Path | None, node_modules: Path) -> int:
-    """Rule 2, from what is installed."""
+def _installed_pip_version(pip_browsers: Path) -> tuple[str | None, str | None]:
+    """Return `(version, error)` from the `playwright-*.dist-info/METADATA` beside `pip_browsers`.
+
+    Uses `pip_browsers`'s parent layout (without resolving file symlinks first) so `--pip-browsers` can inspect a
+    different environment, and does not read `_version_beside` (which carries the bundled driver version).
+    """
+    try:
+        site_packages = pip_browsers.parents[3]
+    except IndexError:
+        return None, None
+    found: set[str] = set()
+    for dist_info in sorted(site_packages.glob("playwright-*.dist-info")):
+        metadata = dist_info / "METADATA"
+        if not metadata.is_file():
+            continue
+        try:
+            text = metadata.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            return None, f"could not read {metadata}: {exc}"
+        name = version = None
+        for line in text.splitlines():
+            if not line.strip():
+                break
+            key, sep, val = line.partition(":")
+            if not sep:
+                continue
+            k = key.strip().lower()
+            if k == "name":
+                name = val.strip().lower()
+            elif k == "version":
+                version = val.strip()
+        if name == "playwright" and version:
+            found.add(version)
+    if len(found) > 1:
+        return None, f"multiple installed pip playwright distributions found in {site_packages}: {sorted(found)}"
+    return (next(iter(found)) if found else None), None
+
+
+def _read_npm_package_version(pkg_path: Path) -> tuple[str | None, str | None]:
+    if not pkg_path.is_file():
+        return None, None
+    try:
+        raw = json.loads(pkg_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return None, f"could not read {pkg_path}: {exc}"
+    if not isinstance(raw, dict):
+        return None, f"{pkg_path} is not a JSON object"
+    version = raw.get("version")
+    if not isinstance(version, str) or not version.strip():
+        return None, f"{pkg_path} has no readable version"
+    return version.strip(), None
+
+
+def check_installed(
+    pip_browsers: Path | None,
+    node_modules: Path,
+    *,
+    require_pip_metadata: bool = False,
+    require_npm_metadata: bool = False,
+) -> int:
+    """Rule 2, from what is installed: verify Chromium build parity AND installed package versions vs pins."""
     npm_browsers = node_modules / "playwright-core" / "browsers.json"
     try:
         if pip_browsers is None:
@@ -245,22 +304,57 @@ def check_installed(pip_browsers: Path | None, node_modules: Path) -> int:
         for side, path, builds in sides
     ]
     differ = [name for name in CHROMIUM_ENTRIES if pip[name] != npm[name]]
-    if not differ:
-        print("OK: the pip and the npm Playwright carry the same Chromium.", *described, sep="\n")
-        return 0
-
-    print("ERROR: the pip and the npm Playwright carry different Chromium builds.", file=sys.stderr)
-    for name in differ:
+    if differ:
+        print("ERROR: the pip and the npm Playwright carry different Chromium builds.", file=sys.stderr)
+        for name in differ:
+            print(
+                f"  {name}: pip driver {_build_text(pip[name])}, npm playwright-core {_build_text(npm[name])}",
+                file=sys.stderr,
+            )
+        print(*described, sep="\n", file=sys.stderr)
         print(
-            f"  {name}: pip driver {_build_text(pip[name])}, npm playwright-core {_build_text(npm[name])}",
+            "\nPick a pip and an npm release that carry the same build (browsers.json in each), "
+            "as well as one major.minor.",
             file=sys.stderr,
         )
-    print(*described, sep="\n", file=sys.stderr)
-    print(
-        "\nPick a pip and an npm release that carry the same build (browsers.json in each), as well as one major.minor.",
-        file=sys.stderr,
-    )
-    return 1
+        return 1
+
+    pin_mismatches: list[str] = []
+    installed_pip, pip_err = _installed_pip_version(pip_browsers)
+    if pip_err is not None:
+        pin_mismatches.append(f"  {pip_err}")
+    elif installed_pip is not None:
+        pinned_pip = _pip_pin(REQUIREMENTS)
+        if installed_pip != pinned_pip:
+            pin_mismatches.append(
+                f"  pip playwright installed {installed_pip}, pinned {pinned_pip} in controller/requirements.txt; "
+                f"{INSTALL_PIP}"
+            )
+    elif require_pip_metadata:
+        pin_mismatches.append(f"  could not read installed pip playwright version metadata beside {pip_browsers}")
+
+    pinned_npm = _browser_node_pin()
+    for pkg_name in ("playwright", "playwright-core"):
+        pkg_path = node_modules / pkg_name / "package.json"
+        installed_npm, npm_err = _read_npm_package_version(pkg_path)
+        if npm_err is not None:
+            pin_mismatches.append(f"  {npm_err}")
+        elif installed_npm is not None:
+            if installed_npm != pinned_npm:
+                pin_mismatches.append(
+                    f"  npm {pkg_name} installed {installed_npm}, pinned {pinned_npm} in browser-node/package.json; "
+                    f"{INSTALL_NPM}"
+                )
+        elif require_npm_metadata:
+            pin_mismatches.append(f"  could not read installed npm {pkg_name} version in {pkg_path}")
+
+    if pin_mismatches:
+        print("ERROR: installed Playwright package version(s) do not match the repository pins.", file=sys.stderr)
+        print(*pin_mismatches, sep="\n", file=sys.stderr)
+        return 1
+
+    print("OK: the pip and the npm Playwright carry the same Chromium.", *described, sep="\n")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -275,7 +369,12 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--pip-browsers and --node-modules go with --installed")
         return check_pins()
     pip_browsers = arguments.pip_browsers or pip_driver_browsers()
-    return check_installed(pip_browsers, arguments.node_modules or NODE_MODULES)
+    return check_installed(
+        pip_browsers,
+        arguments.node_modules or NODE_MODULES,
+        require_pip_metadata=arguments.pip_browsers is None,
+        require_npm_metadata=arguments.node_modules is None,
+    )
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -8,6 +9,8 @@ from pathlib import Path
 from typing import Any
 
 from .mcp_stdio import urlopen
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -218,7 +221,7 @@ def plan_payload(specs: list[AgentEvalSpec]) -> dict[str, Any]:
 
 
 def mock_result_for_spec(spec: AgentEvalSpec) -> dict[str, Any]:
-    """Return a deterministic result payload that exercises eval scoring criteria."""
+    """Return a synthetic passing payload for schema/plumbing smoke tests ONLY (not a behavioral capability check)."""
     expected_statuses = _expected_statuses_for_spec(spec)
     status = expected_statuses[0] if expected_statuses else "done"
     url = spec.case.start_url or _mock_url_for_case(spec.case)
@@ -345,7 +348,28 @@ class ControllerEvalClient:
         session_id = session.get("id") or session.get("session_id")
         if not session_id:
             raise RuntimeError("controller did not return a session id")
-        return self._post(f"/sessions/{session_id}/agent/run", spec.request_payload())
+        try:
+            return self._post(f"/sessions/{session_id}/agent/run", spec.request_payload())
+        finally:
+            try:
+                self._delete(f"/sessions/{session_id}")
+            except Exception as exc:
+                logger.warning("eval session cleanup failed for %s: %s", session_id, type(exc).__name__)
+
+    def _delete(self, path: str) -> None:
+        request = urllib.request.Request(
+            self.base_url + path,
+            headers=self.headers,
+            method="DELETE",
+        )
+        with urlopen(request, timeout=30) as response:
+            raw = response.read().decode("utf-8", errors="replace")
+        try:
+            body = json.loads(raw) if raw.strip() else {}
+        except ValueError:
+            return
+        if isinstance(body, dict) and (body.get("closed") is False or body.get("warnings")):
+            logger.warning("eval session teardown for %s reported partial close: %s", path, body)
 
     def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         body = json.dumps(payload).encode("utf-8")
