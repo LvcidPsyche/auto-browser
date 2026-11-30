@@ -58,6 +58,17 @@ All notable changes to auto-browser are documented here.
 - The stealth user-agent pool claims Chrome 159 and 158, and Edge 159, to match the Chromium 159 browser-node ships.
   It claimed Chrome 156 and 155, and Edge 156.
 
+### Upgrade notes
+
+- **Per-session `proxy_server` overrides are refused by default and removed from MCP `browser.create_session`.**
+  Operators who pass explicit `proxy_server` values on `POST /sessions` must list allowed targets in
+  `ALLOWED_PROXY_HOSTS` (exact `scheme://host[:port]`, `host:port`, or `host`, comma-separated; no wildcards;
+  `http`, `https`, and `socks5` schemes only—`socks5h` is refused because Chromium ignores it and routes direct).
+  MCP callers should select an operator-configured `proxy_persona` instead. Multi-operator deployments that enable
+  `PROXY_PERSONA_FILE` should also set `API_ADMIN_OPERATORS` so non-admin callers cannot create personas pointing
+  outside `ALLOWED_PROXY_HOSTS`. Operator-configured `DEFAULT_PROXY_SERVER` and `proxy_persona` entries keep
+  working without `ALLOWED_PROXY_HOSTS`.
+
 ### Fixed
 
 - **Type action previews now show typed text only for ordinary read-write text fields that read not secret in the
@@ -74,6 +85,32 @@ All notable changes to auto-browser are documented here.
   and `next_page_token`, a 256-character fail-closed name cap, and deterministic structural caps on raw CDP DOM
   nodes/attributes and trace item count/depth so ordinary large pages and multi-step runs stay intact while hostile
   payloads fail closed).
+- **Docker publish workflow now isolates PR builds to `contents: read` and gates `workflow_dispatch` on `main` or
+  `v*` tags with green CI (`7b-1`).** Before, `pull_request` jobs shared write permissions with the publish job and
+  manual `workflow_dispatch` runs could push and attest `sha-*` images from unreviewed branches.
+- **`scripts/check_playwright_pins.py --installed` now verifies installed pip and npm Playwright versions against the
+  repository pins**, catching stale local `.venv` or `browser-node/node_modules` installs even when both sides share
+  the same stale Chromium revision.
+- **Benchmark & eval script reliability:** `benchmarks/webarena/run_stage0.py` now writes `run.json` after live
+  smoke execution with the real status (`smoke-executed`/`skipped`/`failed`), passes `base_url="http://127.0.0.1"`,
+  sets `API_BIND_SCOPE=loopback` and `ENABLE_TRACING=true`, checks observe/screenshot responses, closes sessions
+  before fetching `GET /sessions/{id}/trace`, saves screenshots and traces, and returns non-zero on failure;
+  `benchmarks/adapters/verifier_adapter.py` reads `auth_state.profile_name`; `ControllerEvalClient.run_spec()` always
+  closes its session in `finally`; and `scripts/fixture_live.py` uses exit code `77` for skipped runs instead of `0`.
+- **Explicit per-session `proxy_server` overrides now require `ALLOWED_PROXY_HOSTS`, never inherit default proxy
+  credentials, and are no longer exposed on MCP `browser.create_session`.** Before, `browser.create_session` in the
+  default `curated` MCP profile and `POST /sessions` forwarded arbitrary `proxy_server` URLs (such as cloud metadata
+  or internal hosts) without an allowlist check, and an explicit `proxy_server` without credentials silently fell back
+  to `DEFAULT_PROXY_USERNAME` and `DEFAULT_PROXY_PASSWORD`. Now `SessionCreation.create` refuses explicit
+  `proxy_server` unless it matches `ALLOWED_PROXY_HOSTS` (default empty), rejects embedded URL credentials,
+  whitespace/control chars, and unsupported `socks5h`, forwards only the canonicalized `scheme://host:port` to
+  Playwright, binds credentials strictly to their proxy source, strips `proxy_server`/`proxy_username`/`proxy_password`
+  from MCP `browser.create_session` (retaining `proxy_persona`), strips embedded credentials from persona API
+  summaries, and records credential-free `proxy_target` in `session_created` audit and witness metadata.
+- **`GET /share/{token}/observe` now strips authority credentials, query strings, and fragments from the returned
+  URL.** Before, shared view polls returned raw `session.page.url`, exposing OAuth query parameters (including
+  percent-encoded names) and `#access_token=...` fragments to unauthenticated share link viewers. The route now
+  returns only the credential-free scheme, host, port, and path.
 - **A shutdown that lands while a run's step, a returned run's end or a refusal is being written no longer leaves
   the job's record and its audit saying different things.** Before, a job stopped while a step was being recorded
   could read after the restart as interrupted on restart (`agent_job_interrupted_on_restart`) though its audit

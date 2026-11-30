@@ -1113,7 +1113,7 @@ class ToolGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.manager.get_request_failures.assert_awaited_once_with("session-1", limit=9)
         self.manager.stop_trace.assert_awaited_once_with("session-1")
 
-    async def test_create_session_forwards_proxy_and_user_agent_options(self) -> None:
+    async def test_create_session_forwards_session_and_user_agent_options(self) -> None:
         response = await self.gateway.call_tool(
             McpToolCallRequest(
                 name="browser.create_session",
@@ -1121,9 +1121,6 @@ class ToolGatewayTests(unittest.IsolatedAsyncioTestCase):
                     "name": "session-1",
                     "start_url": "https://example.com",
                     "auth_profile": "outlook-default",
-                    "proxy_server": "http://proxy.internal:8080",
-                    "proxy_username": "alice",
-                    "proxy_password": "secret",
                     "user_agent": "AutoBrowserTest/1.0",
                     "protection_mode": "confidential",
                     "totp_secret": "JBSWY3DPEHPK3PXP",
@@ -1139,9 +1136,9 @@ class ToolGatewayTests(unittest.IsolatedAsyncioTestCase):
             auth_profile="outlook-default",
             memory_profile=None,
             proxy_persona=None,
-            request_proxy_server="http://proxy.internal:8080",
-            request_proxy_username="alice",
-            request_proxy_password="secret",
+            request_proxy_server=None,
+            request_proxy_username=None,
+            request_proxy_password=None,
             user_agent="AutoBrowserTest/1.0",
             protection_mode="confidential",
             totp_secret="JBSWY3DPEHPK3PXP",
