@@ -63,7 +63,6 @@ from ..tool_inputs import (
     CdpAttachInput,
     CreateCronJobInput,
     CreateProxyPersonaInput,
-    CreateSessionRequest,
     CronJobIdInput,
     DeleteMemoryProfileInput,
     DragDropInput,
@@ -91,6 +90,7 @@ from ..tool_inputs import (
     ListAuthProfilesInput,
     ListDownloadsInput,
     ListTabsInput,
+    McpCreateSessionInput,
     ObserveInput,
     ProxyPersonaNameInput,
     QueueAgentRunInput,
@@ -878,7 +878,7 @@ class McpToolGateway:
         )
         return decision, reason
 
-    async def _create_session(self, payload: CreateSessionRequest) -> dict[str, Any]:
+    async def _create_session(self, payload: McpCreateSessionInput) -> dict[str, Any]:
         created = await self.manager.create_session(
             name=payload.name,
             start_url=payload.start_url,
@@ -886,9 +886,9 @@ class McpToolGateway:
             auth_profile=payload.auth_profile,
             memory_profile=payload.memory_profile,
             proxy_persona=payload.proxy_persona,
-            request_proxy_server=payload.proxy_server,
-            request_proxy_username=payload.proxy_username,
-            request_proxy_password=payload.proxy_password,
+            request_proxy_server=None,
+            request_proxy_username=None,
+            request_proxy_password=None,
             user_agent=payload.user_agent,
             protection_mode=payload.protection_mode,
             totp_secret=payload.totp_secret,
