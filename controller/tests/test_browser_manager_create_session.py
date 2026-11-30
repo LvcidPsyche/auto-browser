@@ -119,6 +119,7 @@ class BrowserManagerCreateSessionTests(unittest.IsolatedAsyncioTestCase):
             raise RuntimeError("hook failed")
 
         self.manager.register_extension_hooks(session_created=failing_hook)
+        self.manager.settings.allowed_proxy_hosts = "http://proxy.example.com:8080"
 
         result = await self.manager.create_session(
             name="fixture",

@@ -20,16 +20,50 @@ concurrency:
 env:
   REGISTRY: ghcr.io
 
+permissions:
+  contents: read
+
 jobs:
+  build-pr:
+    name: pr-${{ matrix.name }}
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: controller
+            context: ./controller
+            image: auto-browser-controller
+          - name: browser-node
+            context: ./browser-node
+            image: auto-browser-browser-node
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build image (PR verification, no push)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          push: false
+          cache-from: type=gha,scope=${{ matrix.name }}
+
   images:
     name: ${{ matrix.name }}
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
       id-token: write
       attestations: write
-      # To ask the API whether ci.yml succeeded on the tagged commit (the tag gate below).
+      # To ask the API whether ci.yml succeeded on the commit (the publish gate below).
       actions: read
     strategy:
       fail-fast: false
@@ -47,20 +81,22 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Verify tag matches package versions and is on main with green CI
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Verify publish ref is main or a release tag with green CI
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ "$GITHUB_REF" != "refs/heads/main" ] && [[ "$GITHUB_REF" != refs/tags/v* ]]; then
+            echo "::error::workflow_dispatch publish is only allowed on main or v* tags (got $GITHUB_REF)"
+            exit 1
+          fi
           git fetch --no-tags origin main
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
             echo "::error::$GITHUB_REF_NAME points at $GITHUB_SHA, which is not on main"
             exit 1
           fi
-          # Being on main is not enough: a tag on a commit whose push-to-main CI run failed
-          # (or never finished) would still become `latest` and the version tags. Require a
-          # successful ci.yml push run for this exact SHA, the same gate release.yml has.
+          # Being on main is not enough: require a successful ci.yml push run on main for this exact SHA.
           green=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&branch=main&event=push&status=success&per_page=1" --jq .total_count)
           case "$green" in
             ''|*[!0-9]*)
@@ -72,20 +108,21 @@ jobs:
             echo "::error::$GITHUB_REF_NAME points at $GITHUB_SHA, but ci.yml has no successful push run on main for that commit (still running, failed, or never ran)"
             exit 1
           fi
-          TAG="${GITHUB_REF_NAME#v}"
-          for f in client/pyproject.toml integrations/langchain/pyproject.toml packaging/auto-browser-mcp/pyproject.toml; do
-            V=$(python3 -c "import tomllib; print(tomllib.load(open('$f','rb'))['project']['version'])")
-            if [ "$V" != "$TAG" ]; then
-              echo "::error::$f declares version $V but the tag is $TAG"
-              exit 1
-            fi
-          done
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME#v}"
+            for f in client/pyproject.toml integrations/langchain/pyproject.toml packaging/auto-browser-mcp/pyproject.toml; do
+              V=$(python3 -c "import tomllib; print(tomllib.load(open('$f','rb'))['project']['version'])")
+              if [ "$V" != "$TAG" ]; then
+                echo "::error::$f declares version $V but the tag is $TAG"
+                exit 1
+              fi
+            done
+          fi
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GHCR
-        if: github.event_name != 'pull_request'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
@@ -110,7 +147,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ matrix.context }}
-          push: ${{ github.event_name != 'pull_request' }}
+          push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           provenance: mode=max
@@ -119,7 +156,6 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}
 
       - name: Attest build provenance
-        if: github.event_name != 'pull_request'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ matrix.image }}
