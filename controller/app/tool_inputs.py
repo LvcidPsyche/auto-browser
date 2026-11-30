@@ -7,7 +7,7 @@ logic rather than schema definitions.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import Field, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
@@ -29,6 +29,7 @@ from .models import (
     ProviderName,
     StrictInputModel,
     WorkflowProfile,
+    resolve_totp_hosts,
     validate_coordinate_pair,
     validate_url,
 )
@@ -48,6 +49,7 @@ __all__ = [
     "CreateCronJobInput",
     "CreateProxyPersonaInput",
     "CreateSessionRequest",
+    "McpCreateSessionInput",
     "CronJobIdInput",
     "DragDropInput",
     "EmptyInput",
@@ -103,6 +105,81 @@ __all__ = [
 
 class EmptyInput(StrictInputModel):
     pass
+
+
+class McpCreateSessionInput(StrictInputModel):
+    """MCP input schema for browser.create_session: omits raw proxy_server/credentials so agents pick
+    operator-configured proxy_persona entries instead of steering traffic to arbitrary proxy endpoints."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=200, description="Label shown in session lists.")
+    start_url: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=2000,
+        description="Page to open once the session starts.",
+    )
+    storage_state_path: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=500,
+        description="Playwright storage-state file, relative to the auth directory. Not with auth_profile.",
+    )
+    auth_profile: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=120,
+        description="Start signed in from a saved auth profile (browser.list_auth_profiles).",
+    )
+    memory_profile: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=120,
+        description="Load a named memory profile into this session.",
+    )
+    proxy_persona: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=200,
+        description="Named proxy configuration to route through.",
+    )
+    user_agent: str | None = Field(
+        default=None, min_length=1, max_length=2000, description="User-Agent header to send instead of the default."
+    )
+    protection_mode: ProtectionMode | None = Field(
+        default=None,
+        description="Witness evidence mode; 'confidential' is stricter. Omitted: the deployment default.",
+    )
+    totp_secret: str | None = Field(
+        default=None,
+        max_length=500,
+        repr=False,
+        description="Base32 TOTP secret for this session's one-time codes, typed only on totp_hosts.",
+    )
+    totp_hosts: list[Annotated[str, Field(min_length=1, max_length=260)]] | None = Field(
+        default=None,
+        max_length=20,
+        description=(
+            'Hosts where one-time codes from totp_secret may be typed ("*.example.com" also matches '
+            "subdomains). Defaults to the start_url host."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def validate_auth_source(self) -> "McpCreateSessionInput":
+        if self.storage_state_path and self.auth_profile:
+            raise ValueError("Provide auth_profile or storage_state_path, not both")
+        if self.start_url:
+            refuse_another_navigation_host(self.start_url, field_name="start_url")
+            self.start_url = validate_url(
+                self.start_url,
+                field_name="start_url",
+                allowed_schemes=HTTP_URL_SCHEMES,
+            )
+        if self.totp_hosts is not None and not self.totp_secret:
+            raise ValueError("totp_hosts requires totp_secret")
+        if self.totp_secret:
+            self.totp_hosts = resolve_totp_hosts(self.totp_hosts, self.start_url)
+        return self
 
 
 class HarnessStartConvergenceInput(StrictInputModel):

@@ -12,7 +12,7 @@ installed (``pip install -e ./controller[dev]``) and Playwright browsers
     python scripts/fixture_live.py                       # default: multi_tab.html
     python scripts/fixture_live.py --fixture popup_download.html --expect "Download CSV"
 
-Exit codes: 0 = live check passed OR skipped (browsers unavailable);
+Exit codes: 0 = live check passed; 77 = skipped (controller/browsers unavailable);
 2 = live check ran but failed.
 """
 
@@ -31,7 +31,7 @@ for _path in (_SCRIPTS, _CONTROLLER):
 
 from fixture_server import serve_fixtures  # noqa: E402
 
-SKIPPED = 0
+SKIPPED = 77
 PASSED = 0
 FAILED = 2
 
@@ -40,6 +40,7 @@ def _run_live(base_url: str, fixture: str, expect: str) -> int:
     # A dev harness driving the app in-process, so it keeps the tokenless loopback
     # API: otherwise the lifespan writes /data/api-token on this host and every
     # request below answers 401. Set before the import, which reads the settings.
+    os.environ.setdefault("API_BIND_SCOPE", "loopback")
     os.environ.setdefault("API_ALLOW_TOKENLESS_LOOPBACK", "true")
     # Imported lazily so the module only loads when live mode is actually invoked.
     try:

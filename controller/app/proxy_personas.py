@@ -46,6 +46,7 @@ import json
 import logging
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 from .session_ownership import may_use, verified_operator
 from .utils import PRIVATE_FILE_MODE, atomic_write_text, error_text_for_log, quoted_for_log
@@ -209,12 +210,28 @@ class ProxyPersonaStore:
 
     @staticmethod
     def _summary(name: str, persona: dict[str, Any]) -> dict[str, Any]:
-        """A persona as the API shows it: the password is never part of it."""
+        """A persona as the API shows it: neither password nor URL-embedded credentials are returned."""
+        raw_server = str(persona.get("server", ""))
+        display_server = raw_server
+        has_embedded_password = False
+        try:
+            parts = urlsplit(raw_server)
+            port = parts.port
+            if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+                has_embedded_password = parts.password is not None
+                host = parts.hostname or ""
+                host_fmt = f"[{host}]" if ":" in host else host
+                netloc = f"{host_fmt}:{port}" if port is not None else host_fmt
+                display_server = urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+        except ValueError:
+            if "@" in raw_server:
+                has_embedded_password = True
+                display_server = "[invalid proxy server]"
         return {
             "name": name,
-            "server": persona.get("server", ""),
+            "server": display_server,
             "username": persona.get("username"),
-            "has_password": bool(persona.get("password")),
+            "has_password": bool(persona.get("password") or has_embedded_password),
             "description": persona.get("description", ""),
         }
 

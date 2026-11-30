@@ -8,6 +8,7 @@ A mixin of BrowserSessionService (sessions.py), which holds what creation shares
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
 import os
 import re
@@ -16,14 +17,15 @@ import sys
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from ...action_errors import SessionNotFoundError
 from ...browser_scripts import apply_stealth
-from ...models import resolve_totp_hosts
+from ...models import PROXY_URL_SCHEMES, resolve_totp_hosts, validate_url
 from ...network_inspector import NetworkInspector
 from ...session_ownership import may_use, verified_operator
-from ...url_safety import refuse_another_navigation_host
+from ...url_safety import refuse_ambiguous_host, refuse_another_navigation_host
 from ...utils import UTC, error_text_for_log, quoted_for_log, run_to_completion
 from ..request_gate import RequestGateUnavailable
 
@@ -40,6 +42,155 @@ logger = logging.getLogger(__name__)
 # named like one is treated as that session's directory (see uploads._require_directory_access).
 SESSION_ID_HEX_DIGITS = 12
 _SESSION_ID_SHAPE = re.compile(rf"[0-9a-f]{{{SESSION_ID_HEX_DIGITS}}}")
+
+
+# Schemes Chromium actually routes through a proxy server (measured on Chromium 159: `socks5://` sends the
+# SOCKS5 handshake with remote DNS resolution, whereas `socks5h://` is not recognized and bypasses the proxy).
+_PROXY_DEFAULT_PORTS: dict[str, int] = {
+    "http": 80,
+    "https": 443,
+    "socks5": 1080,
+}
+
+
+def _normalize_proxy_host(raw_host: str) -> str:
+    host = raw_host.rstrip(".").lower()
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    try:
+        addr = ipaddress.ip_address(host)
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+            return str(addr.ipv4_mapped)
+        return str(addr)
+    except ValueError:
+        return host
+
+
+def _parse_proxy_url(url: str) -> tuple[str, str, int, str]:
+    """Return canonical (scheme, host, port, serialized_url) for a validated proxy URL; raise ValueError if malformed.
+
+    Rejects whitespace/control chars, embedded userinfo, non-root paths/query/fragment, and ports outside 1..65535
+    so Python's allowlist check and Playwright's proxy parser always agree on the exact endpoint.
+    """
+    if not url or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url):
+        raise ValueError("proxy_server must not contain whitespace or control characters")
+    refuse_ambiguous_host(url, field_name="proxy_server")
+    validate_url(url, field_name="proxy_server", allowed_schemes=PROXY_URL_SCHEMES)
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    if scheme not in _PROXY_DEFAULT_PORTS:
+        raise ValueError("proxy_server must use an allowed proxy scheme")
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        raise ValueError("Put proxy credentials in proxy_username and proxy_password, not in proxy_server")
+    if parts.path not in ("", "/") or parts.query or parts.fragment:
+        raise ValueError("proxy_server must not contain a path, query, or fragment")
+    raw_host = parts.hostname
+    if not raw_host:
+        raise ValueError("proxy_server must include a host")
+    try:
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("proxy_server has an invalid port") from exc
+    resolved_port = port if port is not None else _PROXY_DEFAULT_PORTS[scheme]
+    if not (1 <= resolved_port <= 65535):
+        raise ValueError("proxy_server port must be between 1 and 65535")
+    host = _normalize_proxy_host(raw_host)
+    if not host:
+        raise ValueError("proxy_server must include a host")
+    host_fmt = f"[{host}]" if ":" in host else host
+    canonical = f"{scheme}://{host_fmt}:{resolved_port}"
+    return scheme, host, resolved_port, canonical
+
+
+def _format_proxy_target(url: str | None) -> str | None:
+    """Return credential-free scheme://host:port for audit/witness logs, or None."""
+    if not url:
+        return None
+    try:
+        parts = urlsplit(url)
+        scheme = parts.scheme.strip().lower()
+        raw_host = parts.hostname
+        if not scheme or not raw_host:
+            return None
+        host = _normalize_proxy_host(raw_host.strip())
+        if not host:
+            return None
+        host_fmt = f"[{host}]" if ":" in host else host
+        port = parts.port if parts.port is not None else _PROXY_DEFAULT_PORTS.get(scheme)
+        return f"{scheme}://{host_fmt}:{port}" if port is not None else f"{scheme}://{host_fmt}"
+    except ValueError:
+        return None
+
+
+def _parse_ascii_port(port_str: str) -> int | None:
+    if not port_str or not port_str.isascii() or not port_str.isdigit():
+        return None
+    port = int(port_str)
+    return port if 1 <= port <= 65535 else None
+
+
+def _parse_allowlist_entry(raw_entry: str) -> tuple[str | None, str, int | None] | None:
+    entry = raw_entry.strip()
+    if not entry:
+        return None
+    if "*" in entry or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in entry):
+        return None
+    if "://" in entry:
+        try:
+            scheme, host, port, _ = _parse_proxy_url(entry)
+        except ValueError:
+            return None
+        return scheme, host, port
+    if entry.startswith("["):
+        closing = entry.find("]")
+        if closing == -1:
+            return None
+        host_part = entry[1:closing]
+        if not host_part:
+            return None
+        rest = entry[closing + 1 :]
+        if not rest:
+            return None, _normalize_proxy_host(host_part), None
+        if rest.startswith(":"):
+            port = _parse_ascii_port(rest[1:])
+            return (None, _normalize_proxy_host(host_part), port) if port is not None else None
+        return None
+    if entry.count(":") == 1:
+        host_part, port_str = entry.rsplit(":", 1)
+        port = _parse_ascii_port(port_str)
+        if not host_part or port is None:
+            return None
+        return None, _normalize_proxy_host(host_part), port
+    if ":" in entry:
+        try:
+            return None, _normalize_proxy_host(entry), None
+        except ValueError:
+            return None
+    return None, _normalize_proxy_host(entry), None
+
+
+def _allow_and_canonicalize_proxy_server(url: str, allowlist_raw: str) -> str:
+    """Validate an explicit request proxy_server against ALLOWED_PROXY_HOSTS and return its canonical URL."""
+    scheme, host, port, canonical = _parse_proxy_url(url)
+    for index, raw_entry in enumerate(allowlist_raw.split(","), start=1):
+        if not raw_entry.strip():
+            continue
+        parsed = _parse_allowlist_entry(raw_entry)
+        if parsed is None:
+            logger.warning("Ignoring malformed ALLOWED_PROXY_HOSTS entry #%d", index)
+            continue
+        allowed_scheme, allowed_host, allowed_port = parsed
+        if allowed_host != host:
+            continue
+        if allowed_scheme is not None and allowed_scheme != scheme:
+            continue
+        if allowed_port is not None and allowed_port != port:
+            continue
+        return canonical
+    raise PermissionError(
+        "Explicit proxy_server is not in ALLOWED_PROXY_HOSTS; configure ALLOWED_PROXY_HOSTS or use a "
+        "named proxy_persona"
+    )
 
 
 def new_session_id() -> str:
@@ -88,6 +239,14 @@ class SessionCreation:
             raise ValueError("Provide auth_profile or storage_state_path, not both")
         if proxy_persona and any((request_proxy_server, request_proxy_username, request_proxy_password)):
             raise ValueError("Provide proxy_persona or explicit proxy_server credentials, not both")
+        if request_proxy_server:
+            canonical_request_proxy = _allow_and_canonicalize_proxy_server(
+                request_proxy_server, self.manager.settings.allowed_proxy_hosts
+            )
+        else:
+            if request_proxy_username or request_proxy_password:
+                raise ValueError("proxy_username and proxy_password require proxy_server")
+            canonical_request_proxy = None
         if start_url:
             # Also for a start_url no request model read: a cron job's, stored by an earlier version.
             refuse_another_navigation_host(start_url, field_name="start_url")
@@ -106,11 +265,18 @@ class SessionCreation:
             proxy_server = resolved_proxy.get("server")
             proxy_username = resolved_proxy.get("username")
             proxy_password = resolved_proxy.get("password")
+        elif canonical_request_proxy:
+            proxy_server = canonical_request_proxy
+            # Credentials bind strictly to their proxy source: never leak operator default_proxy credentials
+            # onto an explicit per-session proxy_server.
+            proxy_username = request_proxy_username
+            proxy_password = request_proxy_password
         else:
-            proxy_server = request_proxy_server or self.manager.settings.default_proxy_server
-            proxy_username = request_proxy_username or self.manager.settings.default_proxy_username
-            proxy_password = request_proxy_password or self.manager.settings.default_proxy_password
+            proxy_server = self.manager.settings.default_proxy_server
+            proxy_username = self.manager.settings.default_proxy_username
+            proxy_password = self.manager.settings.default_proxy_password
 
+        proxy_target = _format_proxy_target(proxy_server)
         context_kwargs = self.manager._build_context_kwargs(user_agent, proxy_server, proxy_username, proxy_password)
 
         if auth_profile:
@@ -279,6 +445,7 @@ class SessionCreation:
                     "auth_profile": auth_profile,
                     "memory_profile": memory_profile,
                     "proxy_persona": proxy_persona,
+                    "proxy_target": proxy_target,
                     "totp_enabled": bool(totp_secret),
                 },
             )
@@ -298,6 +465,7 @@ class SessionCreation:
                     "auth_profile": auth_profile,
                     "memory_profile": memory_profile,
                     "proxy_persona": proxy_persona,
+                    "proxy_target": proxy_target,
                     "isolation_mode": session.isolation_mode,
                     "browser_node": session.browser_node_name,
                     "totp_enabled": bool(totp_secret),
