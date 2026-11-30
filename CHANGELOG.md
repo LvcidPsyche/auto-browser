@@ -60,6 +60,18 @@ All notable changes to auto-browser are documented here.
 
 ### Upgrade notes
 
+- **Orchestrator step results now redact typed secrets (`3-1`), reversing the earlier note that `decision` kept what
+  the model wrote (`CHANGELOG.md` 1.18.1).** Whenever a step is marked `sensitive=True`, its execution sets
+  `text_redacted=True`, or its approval read the field as `secret`/`unread`, `decision["text"]` is replaced with
+  `"[REDACTED]"` and `raw_text` is omitted before returning HTTP responses, writing `agent_steps.jsonl` /
+  `agent_runs.jsonl`, or storing job records. `AgentJobStore.startup()` scrubs pre-1.19.1 job JSON files; operators
+  who require retroactive scrubbing of older per-session `agent_steps.jsonl` / `agent_runs.jsonl` files should rotate
+  or remove historical session artifact directories.
+- **Approvals on secret/unread fields now store keyed digests on disk (`3-2`).** Non-`sensitive` `type` approvals
+  whose field read as `secret` or `unread` now store only a keyed HMAC digest in the approval file store and SQLite
+  (`PRAGMA secure_delete = ON`), keeping plaintext in memory only for 24 hours; pending or approved secret/unread
+  approvals from before a controller restart or migration will require re-requesting approval via the existing
+  `PermissionError` message.
 - **Per-session `proxy_server` overrides are refused by default and removed from MCP `browser.create_session`.**
   Operators who pass explicit `proxy_server` values on `POST /sessions` must list allowed targets in
   `ALLOWED_PROXY_HOSTS` (exact `scheme://host[:port]`, `host:port`, or `host`, comma-separated; no wildcards;
@@ -71,6 +83,17 @@ All notable changes to auto-browser are documented here.
 
 ### Fixed
 
+- **Orchestrator and agent job storage no longer persist plaintext typed secrets (`3-1`).** Before, `BrowserOrchestrator`
+  and `AgentJobQueue` wrote raw `decision["text"]` and `raw_text` to HTTP responses, `agent_steps.jsonl`,
+  `agent_runs.jsonl`, and job JSON files even when `sensitive=True` or `text_redacted=True`. Both now redact secret
+  typed text and drop `raw_text` before creating `AgentStepResult`, and `AgentJobStore.startup()` scrubs pre-upgrade
+  job records.
+- **Approval storage no longer persists plaintext passwords on secret/unread fields when `sensitive=False` (`3-2`).**
+  Before, `ApprovalStore._stored_action` hashed `action.text` only when `action.sensitive` was `True`, leaving
+  plaintext on disk and in SQLite for non-`sensitive` `type` approvals on `secret`/`unread` fields. Now all
+  secret/unread `type` approvals are stored as keyed digests, `_actions_match` and `_needs_held_text` match and
+  restore held text cleanly across reuse and `field_read` transitions, SQLite enables `PRAGMA secure_delete = ON`,
+  and startup migrates pre-1.19.1 plaintext secret/unread records with a one-time `VACUUM`.
 - **Type action previews now show typed text only for ordinary read-write text fields that read not secret in the
   isolated world, and report `text_redacted_reason` when withheld.** Both `element_id` and selector-mode `type` holds
   now run inside the isolated `PageWorld` (`FocusedField`) so main-world prototype or `document.activeElement`

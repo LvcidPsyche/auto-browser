@@ -23,7 +23,7 @@ import pytest
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from app import events, webhooks
-from app.approvals import ApprovalRequiredError
+from app.approvals import SENSITIVE_TEXT_PREFIX, ApprovalRequiredError
 from app.audit import reset_current_operator, set_current_operator
 from app.browser.services import actions
 from app.models import BrowserActionDecision
@@ -113,8 +113,14 @@ async def test_an_approval_shows_a_types_text_only_where_its_field_reads_not_sec
     assert (TEXT in outlets) is not secret
     (pending,) = asked.receipts
     assert TEXT not in pending.model_dump_json()
-    # What the approval binds is unchanged: it keeps the text, which the retried action is matched against.
-    assert (await asked.manager.approvals.get(asked.approval_id)).action.text == TEXT
+    # What the approval binds is unchanged: plain fields store text verbatim; secret fields store a keyed digest
+    # on disk while holding plaintext in memory for execute_approval (3-2).
+    stored = await asked.manager.approvals.get(asked.approval_id)
+    if secret:
+        assert (stored.action.text or "").startswith(SENSITIVE_TEXT_PREFIX)
+        assert asked.manager.approvals.executable_action(stored).text == TEXT
+    else:
+        assert stored.action.text == TEXT
     assert asked.reads > 0  # read before the approval was asked for, as the type's operation reads it
 
 
@@ -229,8 +235,14 @@ async def test_an_approval_whose_field_could_not_be_read_is_settled_by_the_next_
     for answer in (*await manager.list_approvals(), await manager.get_approval(first["id"])):
         assert answer["field_read"] == later
         assert (TEXT in json.dumps(answer)) is (later == "plain")
-    # What the approval binds never changed: the text is kept, whatever is shown of it.
-    assert (await manager.approvals.get(first["id"])).action.text == TEXT
+    # What the approval binds never changed: plain fields store text verbatim; secret fields store a keyed digest
+    # on disk while holding the plaintext in memory for execute_approval (3-2).
+    stored = await manager.approvals.get(first["id"])
+    if later == "plain":
+        assert stored.action.text == TEXT
+    else:
+        assert (stored.action.text or "").startswith(SENSITIVE_TEXT_PREFIX)
+        assert manager.approvals.executable_action(stored).text == TEXT
 
 
 @pytest.mark.parametrize("by", ["selector", "element_id"])
