@@ -15,9 +15,6 @@ from app.action_errors import BrowserActionError
 from app.browser.element_scripts import (
     ELEMENT_ENABLED_SCRIPT,
     ELEMENT_FOCUS_PLACE_SCRIPT,
-    FIELD_HOLD_READ_SCRIPT,
-    FIELD_HOLD_RELEASE_SCRIPT,
-    FIELD_HOLD_TAKE_SCRIPT,
     NAMED_FIELDS_SCRIPT,
 )
 from app.browser.services import BrowserRemoteAccessService, actions
@@ -64,39 +61,71 @@ class FakeKeyboard:
 
 
 class FakeFieldHold:
-    """A type's hold on the node its text goes to (app.browser.services.actions._TypedField), taken on a FakeLocator:
-    the field the locator named then, whose attributes it reads as they are now, for as long as the node has kept
-    focus (``focused``: a test's to end, for a text whose key moves focus on or a page that takes the node away).
-    It answers the hold's read and release scripts only, and nothing once released: the release takes its
-    listeners off, so a hold first read with the release script reads as left when it is given back."""
+    """A type's hold on the node its text goes to (app.browser.services.actions._TypedField), as the element ids'
+    world keeps it under a nonce, taken on a FakeLocator: the field the locator named then, whose attributes it reads
+    as they are now, for as long as the node has kept focus (``focused``: a test's to end, for a text whose key moves
+    focus on or a page that takes the node away). ``read`` answers a read; ``release`` reads once more and gives the
+    hold back, after which a read answers nothing: the release takes its listeners off. ``releases`` counts them."""
 
     def __init__(self, attributes: dict[str, str]) -> None:
         self.attributes = attributes
         self.focused = True
         self.released = False
-        self.evaluate = AsyncMock(side_effect=self._read)
-        self.dispose = AsyncMock()
+        self.releases = 0
+        self.read = Mock(side_effect=self._read)
 
-    def _read(self, script: str) -> dict[str, str] | None:
-        assert script in (FIELD_HOLD_READ_SCRIPT, FIELD_HOLD_RELEASE_SCRIPT), script
-        if self.released:
-            return None
-        self.released = script == FIELD_HOLD_RELEASE_SCRIPT
-        if not self.focused:
+    def _read(self) -> dict | None:
+        if self.released or not self.focused:
             return None
         names = ("type", "name", "id", "placeholder", "aria-label", "autocomplete")
-        return {name: self.attributes.get(name) or "" for name in names}
+        # The field is an input, of the type its attributes give it (text where they give none).
+        kind = {"tag": "INPUT", "input_type": self.attributes.get("type") or "text", "editing_host": False}
+        return {
+            "attributes": {name: self.attributes.get(name) or "" for name in names},
+            "kind": {**kind, "read_write": True},
+        }
+
+    def release(self) -> dict | None:
+        try:
+            return self.read()
+        finally:
+            self.released = True
+            self.releases += 1
+
+
+class FakeFocusedField:
+    """A type's hold by selector in the element ids' world (app.browser.element_ids.FocusedField), on a FakePage: taken
+    under a nonce on the field focus is in, which is the FakeLocator the page handed out last (FakePage.locator: the
+    one a type names, and then focuses). A second take under the nonce reads the hold the first made; a release finds
+    the hold once."""
+
+    def __init__(self, page: "FakePage") -> None:
+        self.page = page
+        self.held: dict[str, FakeFieldHold] = {}
+        self.hold_field = AsyncMock(side_effect=self._hold)
+        self.release_field = AsyncMock(side_effect=self._release)
+
+    async def _hold(self, nonce: str, **_bounds: object) -> dict | None:
+        if nonce not in self.held:
+            focused = self.page.focused
+            if focused is None:
+                return None
+            self.held[nonce] = focused.take()
+        return self.held[nonce].read()
+
+    async def _release(self, nonce: str, **_bounds: object) -> dict | None:
+        hold = self.held.pop(nonce, None)
+        return None if hold is None else hold.release()
 
 
 class FakeLocator:
     def __init__(self, selector: str, *, attributes: dict[str, str] | None = None) -> None:
         self.selector = selector
         self.attributes = attributes or {}
-        # Focus is in the field once it is clicked (evaluate, below), so the node a type takes hold of is the field:
-        # the type finds the selector's element (element_handle) and makes its hold on that.
+        # Focus is in the field once it is clicked (evaluate, below), so the node a type takes hold of is the field
+        # (FakeFocusedField): ``holds`` lists the holds taken on it.
         self.holds: list[FakeFieldHold] = []
         self.element = SimpleNamespace(
-            evaluate_handle=AsyncMock(side_effect=self._hold),
             # What is asked of the element itself: whether focus is still in it, by a type's checks through its
             # clear (it is), and an approval's read of the fields its type's text could go to from there, which is
             # this one field.
@@ -120,8 +149,8 @@ class FakeLocator:
         self.evaluate = AsyncMock(return_value=True)
         self.focus = AsyncMock()
 
-    def _hold(self, script: str, **_given: object) -> FakeFieldHold:
-        assert script == FIELD_HOLD_TAKE_SCRIPT, script
+    def take(self) -> FakeFieldHold:
+        """A hold on this field, as the element ids' world takes it."""
         self.holds.append(FakeFieldHold(self.attributes))
         return self.holds[-1]
 
@@ -144,6 +173,9 @@ class FakePage:
         self.mouse = FakeMouse()
         self.keyboard = FakeKeyboard()
         self.locators: dict[str, FakeLocator] = {}
+        # Where focus is (the locator handed out last), and the element ids' world's hold by selector on it.
+        self.focused: FakeLocator | None = None
+        self.focused_field = FakeFocusedField(self)
         self.on = Mock()
         self.set_default_timeout = Mock()
         self.title = AsyncMock(return_value="Fixture Page")
@@ -168,7 +200,15 @@ class FakePage:
         if locator is None:
             locator = FakeLocator(selector)
             self.locators[selector] = locator
+        # The field a type names, and focuses next.
+        self.focused = locator
         return locator
+
+
+def hold_by_selector_on_fake_pages(manager: BrowserManager) -> None:
+    """Have ``manager``'s types by selector take their hold through each FakePage's FakeFocusedField: the element ids'
+    world a real page has, which a fake one does not."""
+    manager.element_ids.focused_field = lambda page: page.focused_field  # type: ignore[method-assign]
 
 
 class FakeContext:
@@ -199,6 +239,7 @@ class BrowserManagerActionTests(unittest.IsolatedAsyncioTestCase):
         self.manager._persist_session = AsyncMock()  # type: ignore[method-assign]
         self.manager._record_witness_receipt = AsyncMock()  # type: ignore[method-assign]
         self.manager.artifacts.trace_payload = Mock(return_value={"trace_path": "trace.zip", "trace_available": True})
+        hold_by_selector_on_fake_pages(self.manager)
         self.session = self._add_session()
 
         async def run_operation(session: BrowserSession, action_name: str, target: dict, operation) -> dict:

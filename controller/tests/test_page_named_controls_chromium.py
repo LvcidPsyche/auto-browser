@@ -45,9 +45,6 @@ from app.browser.element_scripts import (
     ELEMENT_FOCUS_PLACE_SCRIPT,
     ELEMENT_HAS_FOCUS_SCRIPT,
     FIELD_ATTRIBUTES_SCRIPT,
-    FIELD_HOLD_READ_SCRIPT,
-    FIELD_HOLD_RELEASE_SCRIPT,
-    FIELD_HOLD_TAKE_SCRIPT,
 )
 from app.browser.element_world import READ
 from app.browser.services.actions import (
@@ -438,7 +435,7 @@ async def _type_reads(
         "focus place by selector": await _answer(locator.evaluate(ELEMENT_FOCUS_PLACE_SCRIPT)),
         "focus by selector": await _answer(locator.evaluate(ELEMENT_HAS_FOCUS_SCRIPT)),
         "focus by element_id": await _answer(element.has_focus()),
-        "hold by selector": await _answer(_hold_by_selector(locator)),
+        "hold by selector": await _answer(_hold_by_selector(ids.focused_field(page))),
         "hold by element_id": await _answer(_hold_by_element_id(element)),
         "field attributes": await _answer(field.evaluate(FIELD_ATTRIBUTES_SCRIPT)),
         "ready to type by element_id": await _answer(
@@ -448,15 +445,16 @@ async def _type_reads(
     return reads
 
 
-async def _hold_by_selector(locator: Any) -> list[Any]:
-    """The hold's take, read and release by selector, on the handle of the element found (_TypedField)."""
-    found = await locator.element_handle()
-    hold = await found.evaluate_handle(FIELD_HOLD_TAKE_SCRIPT)
-    try:
-        return [await hold.evaluate(FIELD_HOLD_READ_SCRIPT), await hold.evaluate(FIELD_HOLD_RELEASE_SCRIPT)]
-    finally:
-        await hold.dispose()
-        await found.dispose()
+async def _hold_by_selector(focused: Any) -> list[Any]:
+    """The hold's take (with its first read), read and release by selector, on the node keys go to, under one nonce
+    (_TypedField)."""
+    nonce = "named-controls"
+    within = {"within_ms": FIELD_RECHECK_TIMEOUT_MS}
+    return [
+        await focused.hold_field(nonce, **within),
+        await focused.hold_field(nonce, **within),
+        await focused.release_field(nonce, **within),
+    ]
 
 
 async def _hold_by_element_id(element: Any) -> list[Any]:

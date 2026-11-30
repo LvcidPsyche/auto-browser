@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.action_errors import BrowserActionError
+from app.browser.element_ids import ElementIds
 from app.browser.services.actions import BrowserActionService
 from app.pii_scrub import PiiScrubber
 from tests._chromium import chromium_executable, requires_chromium
@@ -46,14 +47,17 @@ def _service(page) -> tuple[BrowserActionService, SimpleNamespace]:
     async def settle(_page) -> None:
         return None
 
+    settings = SimpleNamespace(
+        human_typing_min_delay_ms=1,
+        human_typing_max_delay_ms=2,
+        default_viewport_width=1280,
+        default_viewport_height=720,
+        action_timeout_ms=15000,  # a click's budget when its caller names none
+    )
     manager = SimpleNamespace(
-        settings=SimpleNamespace(
-            human_typing_min_delay_ms=1,
-            human_typing_max_delay_ms=2,
-            default_viewport_width=1280,
-            default_viewport_height=720,
-            action_timeout_ms=15000,  # a click's budget when its caller names none
-        ),
+        settings=settings,
+        # A type by selector holds the node its keys go to in the element ids' world, as BrowserManager has it.
+        element_ids=ElementIds(settings),
         get_session=lambda _sid: _as_awaitable(session),
         _run_action=run_action,
         _settle=settle,

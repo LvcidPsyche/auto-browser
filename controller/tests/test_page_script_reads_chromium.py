@@ -29,7 +29,14 @@ from tests.test_allowed_hosts_navigation import (  # noqa: F401 - _shared_chromi
     _shared_chromium,
     browser_env,
 )
-from tests.test_secret_field_receipts_chromium import HIDDEN, TEXT, _asked_for, _assert_shown, _typed_into
+from tests.test_secret_field_receipts_chromium import (
+    HIDDEN,
+    TEXT,
+    _asked_for,
+    _assert_shown,
+    _assert_withheld,
+    _typed_into,
+)
 
 pytestmark = [requires_chromium, pytest.mark.asyncio(loop_scope="module")]
 
@@ -292,12 +299,15 @@ A_FORM_WITH_CONTROLS_NAMED_FOR_THE_LISTENER_METHODS = (
 @pytest.mark.parametrize("by", ["selector", "element_id"])
 async def test_a_hold_on_a_form_with_controls_named_for_the_listener_methods_is_taken(tmp_path: Path, by: str) -> None:
     # The hold called addEventListener and removeEventListener on its node, and a focused form's controls answer for
-    # both: the take threw, which by element_id fails the type and by selector withholds the preview of a field that
-    # reads plain. Called through EventTarget.prototype's own methods, the hold is taken and given back.
+    # both: the take threw, which by element_id fails the type and by selector withholds the preview as not read.
+    # Called through EventTarget.prototype's own methods, the hold is taken, reads the form for what it is (no text
+    # field: its preview is withheld for that), and is given back.
     async with browser_env(tmp_path, {"/note": A_FORM_WITH_CONTROLS_NAMED_FOR_THE_LISTENER_METHODS}) as env:
         _session, records = await _typed_into(env, "/note", by, "Note", "#named", NOTE)
 
-        _assert_shown(records, NOTE)
+        _assert_withheld(records)
+        for kept in records[:-1]:
+            assert kept.get("text_redacted_reason") == "not_a_text_field", kept
 
 
 # A button the page draws as a div, around a form whose hidden input is named parentNode: form.parentNode answers

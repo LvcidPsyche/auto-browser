@@ -217,10 +217,12 @@ class TraceEnvelope(BaseModel):
             if isinstance(step, BaseModel):
                 step = step.model_dump()
             decision = step.get("decision") or {}
-            had_decision = bool(decision)  # before the sensitive flag below, which is not a decision
-            if _execution_redacted_the_text(step.get("execution")):
-                # The controller found the field sensitive at run time, whatever the agent marked.
-                decision = {**decision, "sensitive": True}
+            had_decision = bool(decision)  # before the flag below, which is not a decision
+            withheld = _what_the_execution_withheld(step.get("execution"), decision=decision)
+            if withheld and not decision.get("sensitive"):
+                # The controller withheld the text as it ran, whatever the agent marked: the decision's copy says so
+                # as the execution does, with its reason, and not as a mark the agent never made.
+                decision = {**decision, **withheld}
             observation = step.get("observation") or {}
             # A step that carries the previous step's observation unchanged (the loop-guard takeover) saw nothing
             # newer, and must not replace the page that step's action left.
@@ -232,9 +234,8 @@ class TraceEnvelope(BaseModel):
             after_page = _page_after(step.get("execution"))
             if after_page:
                 final_observation = after_page
-            execution = (
-                _flag_sensitive_execution(step.get("execution")) if decision.get("sensitive") else step.get("execution")
-            )
+            flag = next((flag for flag in _SENSITIVE_FLAG_KEYS if decision.get(flag)), None)
+            execution = _flag_sensitive_execution(step.get("execution"), flag) if flag else step.get("execution")
             payloads: list[tuple[str, dict[str, Any]]] = []
             # The orchestrator observes, then decides and acts, so the observation's screenshot is the page
             # before this step's action: it comes first, then the decision (the type the mock attempt records,
@@ -413,8 +414,9 @@ def _is_screenshot_evidence(event: TraceEvent) -> bool:
     return any(event.payload.get(key) for key in _SCREENSHOT_KEYS)
 
 
-def _flag_sensitive_execution(execution: Any) -> Any:
-    """The execution with the sensitive flag on its target and its before/after snapshots.
+def _flag_sensitive_execution(execution: Any, flag: str) -> Any:
+    """The execution with the decision's ``flag`` (one of _SENSITIVE_FLAG_KEYS: the agent's `sensitive` mark, or the
+    controller's `text_redacted`) on its target and its before/after snapshots.
 
     The target of a select_option is {**target, value, label, index} with no flag of its own, so the decision's flag
     has to reach it for _redact_sensitive to hide what was chosen. The input is not changed."""
@@ -423,7 +425,7 @@ def _flag_sensitive_execution(execution: Any) -> Any:
     flagged = dict(execution)
     for key in ("target", "before", "after"):
         if isinstance(flagged.get(key), dict):
-            flagged[key] = {**flagged[key], "sensitive": True}
+            flagged[key] = {**flagged[key], flag: True}
     return flagged
 
 
@@ -441,9 +443,19 @@ def _page_after(execution: Any) -> dict[str, Any]:
     return after
 
 
-def _execution_redacted_the_text(execution: Any) -> bool:
-    target = execution.get("target") if isinstance(execution, dict) else None
-    return isinstance(target, dict) and bool(target.get("text_redacted"))
+def _what_the_execution_withheld(execution: Any, *, decision: dict[str, Any] | None = None) -> dict[str, Any]:
+    """What the execution's target (or a non-plain approval_required type approval) says of a text it withheld
+    (`text_redacted`, and its `text_redacted_reason` where it has one), for the decision's copy; empty where none."""
+    if not isinstance(execution, dict):
+        return {}
+    target = execution.get("target")
+    if isinstance(target, dict) and target.get("text_redacted"):
+        return {key: target[key] for key in ("text_redacted", "text_redacted_reason") if key in target}
+    if isinstance(decision, dict) and decision.get("action") == "type":
+        approval = execution.get("approval")
+        if isinstance(approval, dict) and approval.get("field_read") in ("secret", "unread"):
+            return {"text_redacted": True}
+    return {}
 
 
 def _scrub_string(value: str) -> str:

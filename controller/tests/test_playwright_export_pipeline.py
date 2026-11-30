@@ -125,7 +125,9 @@ async def test_a_session_driven_through_the_pipeline_exports_a_script_that_repla
         "page.locator('#email').first.clear()",
         "page.locator('#email').first.fill('hello world')",
         "page.locator('#pw').first.clear()",
-        "page.locator('#pw').first.fill('<REDACTED>')  # text was marked sensitive and redacted",
+        # Nobody marked it sensitive: the controller withheld it, reading the field as a password field.
+        "page.locator('#pw').first.fill('<REDACTED>')  # text was withheld by the controller: its field reads as"
+        " secret",
         "page.keyboard.press('Tab')",
         "page.locator('#size').first.select_option(value='large')",
         f"page.locator('[data-operator-id=\"{buy['element_id']}\"]').first.click()  # {note}",

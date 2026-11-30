@@ -72,11 +72,39 @@ class PlaywrightExportHelperTests(unittest.TestCase):
         )
 
         self.assertEqual(plain, "page.locator('#email').first.fill('alice@example.com')\n")
+        # A record with no reason (one an earlier release wrote) says only that the text was withheld: it may be the
+        # caller's mark or the controller's own.
         self.assertEqual(
             redacted,
             "page.locator('#password').first.clear()\n"
             "page.locator('#password').first.fill('<REDACTED>')  "
-            "# text was marked sensitive and redacted\n",
+            "# text was withheld\n",
+        )
+
+    def test_a_withheld_texts_note_says_why_it_was_withheld(self) -> None:
+        # Every withheld text said "marked sensitive", though the controller withholds a text the caller never marked:
+        # one whose field reads as secret, is no ordinary text field, or could not be read.
+        notes = {
+            "sensitive": "text was marked sensitive and redacted",
+            "secret_field": "text was withheld by the controller: its field reads as secret",
+            "not_a_text_field": "text was withheld by the controller: its field is not a text field",
+            "not_read": "text was withheld by the controller: its field could not be read",
+            "a reason of a later release": "text was withheld",
+        }
+
+        for reason, note in notes.items():
+            target = {"selector": "#f", "text_redacted": True, "text_redacted_reason": reason, "clear_first": False}
+            with self.subTest(reason=reason):
+                self.assertEqual(
+                    _action_to_code("type", {"target": target}),
+                    f"page.locator('#f').first.fill('<REDACTED>')  # {note}\n",
+                )
+        # A log the export reads is a file: a reason in it that is no string (a list, which no dict can be asked for)
+        # writes the note a record with no reason gets.
+        target = {"selector": "#f", "text_redacted": True, "text_redacted_reason": ["not_read"], "clear_first": False}
+        self.assertEqual(
+            _action_to_code("type", {"target": target}),
+            "page.locator('#f').first.fill('<REDACTED>')  # text was withheld\n",
         )
 
     def test_a_number_field_holding_anything_but_a_number_is_never_written_into_the_script(self) -> None:

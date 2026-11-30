@@ -26,6 +26,7 @@ import weakref
 from typing import TYPE_CHECKING, Any
 
 from ..action_errors import BrowserActionError
+from .element_scripts import CLOSED_ROOT_NODE_SCRIPT, FOCUSED_FIELD_HOLD_SCRIPT, FOCUSED_FIELD_RELEASE_SCRIPT
 from .element_target import ElementTarget
 from .element_world import READ, PageWorld, observation_declaration
 
@@ -136,3 +137,40 @@ class ElementIds:
     def element(self, page: "Page", element_id: str) -> ElementTarget:
         """The element ``element_id`` names on ``page``; a malformed id is refused before the page is touched."""
         return ElementTarget(self._world(page), page, validate_element_id(element_id))
+
+    def focused_field(self, page: "Page") -> "FocusedField":
+        """The node keys go to on ``page``, for a type's hold by selector (FocusedField)."""
+        return FocusedField(self._world(page), page)
+
+    async def closed_shadow_root(self, page: "Page", nonce: str, *, within_ms: int) -> bool | None:
+        """Whether the node a type's hold under ``nonce`` holds on ``page`` (by element_id or by selector) has a closed
+        shadow root, by the page's CDP session (PageWorld.closed_shadow_root), or None where that cannot be told."""
+        return await self._world(page).closed_shadow_root(page, CLOSED_ROOT_NODE_SCRIPT, nonce, within_ms=within_ms)
+
+
+class FocusedField:
+    """A type's hold by selector, in the page's element-id world as one by element_id is (ElementTarget.hold_field),
+    on the node keys go to rather than on a node in an element: the innermost focused element of the page's document,
+    through open shadow roots and on into the document of a frame focus is in where the world can read it
+    (element_scripts._HELD_FIELD_JS). Read in the page's own world, the hold was what the page's scripts made of the
+    prototypes it read through, and a page that answered for document.activeElement held a decoy while its keys went to
+    a password field. Each call is a read within ``within_ms`` that leaves the page's session as it was past it."""
+
+    def __init__(self, world: PageWorld, page: "Page") -> None:
+        self._world = world
+        self._page = page
+
+    async def hold_field(self, nonce: str, *, within_ms: int) -> dict[str, Any] | None:
+        """Take hold, under ``nonce``, of the node keys go to, and read it: its own attributes and its kind, or None
+        where there is no such node the world can read. Taken again under the nonce it reads the hold the first take
+        made. To be released."""
+        return await self._read(FOCUSED_FIELD_HOLD_SCRIPT, nonce, within_ms)
+
+    async def release_field(self, nonce: str, *, within_ms: int) -> dict[str, Any] | None:
+        """Give back the hold taken under ``nonce``, read once more: the held node's attributes and kind if it kept
+        focus from the take until now, else None, as for no hold."""
+        return await self._read(FOCUSED_FIELD_RELEASE_SCRIPT, nonce, within_ms)
+
+    async def _read(self, script: str, nonce: str, within_ms: int) -> dict[str, Any] | None:
+        bounds = {"timeout_ms": within_ms, "setup_timeout_ms": within_ms, "keep_session": True}
+        return await self._world.call(self._page, script, nonce, effect=READ, **bounds)

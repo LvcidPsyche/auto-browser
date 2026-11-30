@@ -256,10 +256,15 @@ If a provider still proposes a side effect, the controller does not trust it bli
   it, so a page that puts another node in that element's place during the clear is refused as `focus_lost` too),
   not between keystrokes: a key of the text that moves focus on (an Enter that takes a login form to its password
   field) sends the rest of the text to the field focus moved to, and the type then keeps no preview of its text
-  (`text_redacted`, under a `restricted` receipt), which it keeps only where the node that had focus as the clear
-  began (as the text began, where nothing is cleared) reads as not secret there, again after the clear and once
-  the text is in, and kept focus throughout (a page that stops focus events before its nodes hear them can still
-  move focus away and back unheard); and a keydown handler can move focus within the key it handles, the clear's
+  (`text_redacted`, with why in `text_redacted_reason`, under a `restricted` receipt), which it keeps only where the
+  node that had focus as the clear began (as the text began, where nothing is cleared) reads as an ordinary text
+  field that is not secret there, again after the clear and once the text is in (a read-write text input, date and
+  time inputs included, a read-write textarea, or a contenteditable editing host with no closed shadow root), and
+  kept focus throughout (a page that stops focus events before its nodes hear them can still move focus away and
+  back unheard); that node is read in the controller's isolated world, by selector as by `element_id` (the node
+  the browser's focus is on, in the document of a same-origin frame focus is in too), and one the controller cannot
+  read, in a cross-origin frame among them, keeps no preview; and a keydown handler can move focus within the key it
+  handles, the clear's
   Delete included: the check after the clear then reports `focus_lost` after the field it moved to was emptied;
   hover is not hit-tested once the pointer arrives; a drag's destination is not hit-tested (drag libraries put the
   dragged element under the pointer),
