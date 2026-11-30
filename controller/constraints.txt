@@ -27,7 +27,7 @@ certifi==2026.11.20
     #   requests
 cffi==2.1.1 ; platform_python_implementation != 'PyPy'
     # via cryptography
-charset-normalizer==3.5.2
+charset-normalizer==3.5.3
     # via requests
 click==8.5.1
     # via
@@ -37,11 +37,11 @@ colorama==0.4.6 ; os_name == 'nt' or sys_platform == 'win32'
     # via
     #   build
     #   pytest
-coverage==7.17.4
+coverage==7.17.5
     # via pytest-cov
 cryptography==50.0.2
     # via -r requirements.txt
-cyclonedx-python-lib==11.12.0
+cyclonedx-python-lib==11.13.0
     # via pip-audit
 defusedxml==0.7.1
     # via py-serializable
@@ -49,7 +49,7 @@ docker==7.2.0
     # via -r requirements.txt
 fastapi==0.165.0
     # via -r requirements.txt
-filelock==4.2.12
+filelock==4.3.1
     # via cachecontrol
 greenlet==3.5.6
     # via playwright
@@ -63,7 +63,7 @@ httpcore==1.0.9
     # via httpx
 httptools==0.9.0
     # via uvicorn
-httpx==0.28.1
+httpx==0.29.0
     # via
     #   -r requirements.txt
     #   respx
@@ -87,7 +87,7 @@ opentelemetry-api==1.45.2
     # via fastapi
 packageurl-python==0.17.6
     # via cyclonedx-python-lib
-packaging==26.3
+packaging==26.4
     # via
     #   build
     #   hatchling
@@ -139,7 +139,7 @@ pygments==2.21.0
     # via
     #   pytest
     #   rich
-pyotp==2.12.1
+pyotp==2.12.2
     # via -r requirements.txt
 pyparsing==3.3.3
     # via pip-requirements-parser
@@ -164,7 +164,7 @@ pywin32==312 ; sys_platform == 'win32'
     # via docker
 pyyaml==6.0.4
     # via uvicorn
-redis==8.1.0
+redis==8.2.0
     # via -r requirements.txt
 requests==2.34.2
     # via
@@ -191,7 +191,7 @@ tomli==2.5.0
     #   pip-audit
 tomli-w==1.2.0
     # via pip-audit
-tomlkit==0.15.2
+tomlkit==0.15.3
     # via hatchling
 trove-classifiers==2026.9.21.13
     # via hatchling
