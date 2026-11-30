@@ -286,6 +286,20 @@ async def test_a_read_that_fails_leaves_a_field_read_as_plain_shown(tmp_path: Pa
     assert (second["field_read"], second["action"]["text"]) == ("plain", TEXT)
 
 
+@pytest.mark.parametrize("by", ["selector", "element_id"])
+async def test_an_approval_of_a_type_into_a_field_named_cvv_hides_its_text(tmp_path: Path, by: str) -> None:
+    # The approval read its field by a rule of its own, which had no `cvv`, and showed the card's code to the approver;
+    # it now asks the rule a body's names are read by.
+    manager = _typing_manager(tmp_path)
+    await manager.approvals.startup()
+    _field(manager, by, {**NOT_SECRET, "name": "cvv"})
+
+    approval = await _asked(manager, _post(by))
+
+    assert (approval["field_read"], approval["action"]["text"]) == ("secret", SECRET)
+    assert TEXT not in json.dumps(await manager.list_approvals())
+
+
 # An approval's record as 1.17.0 stored it: no word of how its field read.
 LEGACY_ID = "0123456789ab"
 

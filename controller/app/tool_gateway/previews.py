@@ -18,6 +18,7 @@ from collections.abc import Callable
 from typing import Any
 from urllib.parse import unquote_plus, urlsplit, urlunsplit
 
+from .. import pii_secret_fields
 from ..url_safety import browser_equivalent_url, host_as_sent
 
 REDACTED = "<redacted>"
@@ -80,9 +81,11 @@ _NOT_ALPHANUMERIC = re.compile(r"[^a-z0-9]+")
 
 
 def redacted_url(url: Any) -> Any:
-    """``url`` without the credentials it can carry: its userinfo, and the values of its credential parameters.
+    """``url`` without the credentials it can carry: its userinfo, and the values of its credential parameters,
+    in its query and in its fragment, whose items are read as the query's (an OAuth implicit grant puts its
+    access token there).
 
-    A query value that is itself an http(s) URL (a return URL) loses its own the same way, one level deep.
+    A parameter's value that is itself an http(s) URL (a return URL) loses its own the same way, one level deep.
     An internationalized host is written as a browser sends it (xn--), with the host as written beside it.
     """
     return _redacted_url(url, nested=True)
@@ -95,16 +98,30 @@ def _redacted_url(url: Any, *, nested: bool) -> Any:
     # wss://x@evil.example\@bank.example/ for bank.example, behind the userinfo it left out.
     parts = urlsplit(browser_equivalent_url(url))
     _, at, hostport = parts.netloc.rpartition("@")
-    # The URL itself; a URL in its query is shown as written, or decoded when something in it is left out.
+    # The URL itself; a URL in its query or its fragment is shown as written, or decoded when something in it is left
+    # out.
     hostport, written = _as_sent(hostport) if nested else (hostport, None)
     netloc = f"{REDACTED}@{hostport}" if at else hostport
-    pieces = _QUERY_SEPARATOR.split(parts.query) if parts.query else []
-    # Every other piece is a separator, kept as written.
-    query = "".join(
+    query = _redacted_items(parts.query, nested=nested)
+    fragment = _redacted_items(parts.fragment, nested=nested)
+    shown = urlunsplit((parts.scheme, netloc, parts.path, query, fragment))
+    return f"{shown} (host as written: {written})" if written else shown
+
+
+_MAX_PREVIEW_URL_PART_CHARS = 16384
+
+
+def _redacted_items(text: str, *, nested: bool) -> str:
+    """A query's or a fragment's items, each read as a query item; every other piece is a separator, kept as
+    written. Oversized query/fragment parts fail closed before splitting or decoding."""
+    if not text:
+        return ""
+    if len(text) > _MAX_PREVIEW_URL_PART_CHARS:
+        return REDACTED
+    pieces = _QUERY_SEPARATOR.split(text)
+    return "".join(
         piece if index % 2 else _redacted_query_item(piece, nested=nested) for index, piece in enumerate(pieces)
     )
-    shown = urlunsplit((parts.scheme, netloc, parts.path, query, parts.fragment))
-    return f"{shown} (host as written: {written})" if written else shown
 
 
 def _as_sent(hostport: str) -> tuple[str, str | None]:
@@ -153,6 +170,7 @@ def _names_a_credential(name: str) -> bool:
         whole in CREDENTIAL_NAME_PARTS
         or whole in CREDENTIAL_NAMES
         or any(part in CREDENTIAL_NAME_PARTS for part in parts)
+        or pii_secret_fields.names_a_secret(decoded)
     )
 
 

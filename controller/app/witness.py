@@ -18,7 +18,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .models import OperatorIdentity, ProtectionMode
 from .network_inspector import URL_SCRUB_MAX_BYTES, scrub_url
-from .utils import SECRET_KEY_FRAGMENTS, atomic_write_text, record_path, utc_now, without_lone_surrogates
+from .pii_secret_fields import record_withholds
+from .utils import atomic_write_text, record_path, utc_now, without_lone_surrogates
 from .witness_anchor import (
     anchor_fields,
     anchor_path,
@@ -128,6 +129,16 @@ _RESTRICTED_KEYS = frozenset({"text", "text_preview", "file_path", "password", "
 # What a select_option chose (by value, label or index); a None is another way of choosing, kept so the receipt shows
 # which was used.
 _CHOICE_KEYS = frozenset({"value", "label", "index"})
+_TOTP_RECORD_KEY = "totp"
+
+
+def _is_the_totp_autofills_record(value: Any) -> bool:
+    return (
+        isinstance(value, dict)
+        and len(value) == 2
+        and isinstance(value.get("selector"), str)
+        and type(value.get("code_length")) is int
+    )
 
 
 def _redact_restricted(value: Any, scrubber: PiiScrubber | None) -> Any:
@@ -138,7 +149,7 @@ def _redact_restricted(value: Any, scrubber: PiiScrubber | None) -> Any:
         redacted: dict[Any, Any] = {}
         for key, item in value.items():
             name = str(key).lower()
-            withheld = name in _RESTRICTED_KEYS or any(fragment in name for fragment in SECRET_KEY_FRAGMENTS)
+            withheld = name in _RESTRICTED_KEYS or record_withholds(str(key), item)
             if withheld or (name in _CHOICE_KEYS and item is not None):
                 redacted[key] = REDACTED
             elif name == "url" and isinstance(item, str):
@@ -381,7 +392,10 @@ class WitnessPolicyEngine:
         scrubber a restricted one's URLs go through (without one they are kept)."""
         if evidence_mode != "restricted":
             return dict(target)
-        return _redact_restricted(target, scrubber)
+        redacted = _redact_restricted(target, scrubber)
+        if _is_the_totp_autofills_record(target.get(_TOTP_RECORD_KEY)):
+            redacted[_TOTP_RECORD_KEY] = dict(target[_TOTP_RECORD_KEY])
+        return redacted
 
     @staticmethod
     def redact_approval(approval: WitnessApproval, *, evidence_mode: EvidenceMode) -> WitnessApproval:

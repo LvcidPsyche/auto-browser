@@ -10,15 +10,39 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
 
 from ..config import get_settings
 from ..network_inspector import URL_SCRUB_MAX_BYTES, scrub_url
 from ..pii_scrub import PiiScrubber
+from ..pii_secret_fields import record_withholds
 from ..sqlite_utils import connect_sqlite
-from ..utils import SECRET_KEY_FRAGMENTS, without_lone_surrogates
+from ..utils import without_lone_surrogates
 
 _REDACTED = "[REDACTED]"
+# Deterministic structural limits on trace record traversal: ordinary multi-step runs stay far below these, while
+# adversarial deeply-nested or tens-of-thousands-of-keys payloads fail closed (`_REDACTED`, `read_cut=True`).
+MAX_TRACE_ITEMS = 50_000
+MAX_TRACE_DEPTH = 64
+
+
+class _TraceReadBounds:
+    __slots__ = ("items", "cut")
+
+    def __init__(self) -> None:
+        self.items = 0
+        self.cut = False
+
+    def take(self) -> bool:
+        if self.cut:
+            return False
+        self.items += 1
+        if self.items > MAX_TRACE_ITEMS:
+            self.cut = True
+            return False
+        return True
+
+
 # The keys that hold what an action typed or chose (`value` and `label`, for select_option) and who it signed in as.
 # They are redacted when the action is marked sensitive.
 # Beside a sensitive flag, `text` and `text_preview` are hidden in any dict; `value`, `label` and `username` only in an
@@ -79,6 +103,14 @@ class TraceEnvelope(BaseModel):
     network_entries: list[dict[str, Any]] = Field(default_factory=list)
     extracted_data: dict[str, Any] = Field(default_factory=dict)
     metadata: dict[str, Any] = Field(default_factory=dict)
+    read_cut: bool = False
+
+    @model_serializer(mode="wrap")
+    def _without_an_uncut_read(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        dumped = handler(self)
+        if not self.read_cut:
+            dumped.pop("read_cut", None)
+        return dumped
 
     def evidence_kinds(self) -> set[str]:
         kinds = {"trace"}
@@ -122,11 +154,34 @@ class TraceEnvelope(BaseModel):
         verdict turned a forbidden email into "[REDACTED]" and let a run pass. Whatever is written to disk
         or handed to the skill inducer goes through here first. Events are scrubbed when recorded.
         """
+        bounds = _TraceReadBounds()
+        scrubbed_events: list[TraceEvent] = []
+        events_changed = False
+        previous_hash = ""
+        for event in self.events:
+            new_payload = _redact_sensitive(event.payload, decision=True, bounds=bounds)
+            if new_payload != event.payload or events_changed:
+                events_changed = True
+                rebuilt = event.model_copy(
+                    update={"payload": new_payload, "previous_hash": previous_hash, "entry_hash": ""}
+                ).with_hash()
+                previous_hash = rebuilt.entry_hash
+                scrubbed_events.append(rebuilt)
+            else:
+                previous_hash = event.entry_hash
+                scrubbed_events.append(event)
+        final_obs = _redact_sensitive(self.final_observation, bounds=bounds)
+        net_entries = _redact_network_entries(self.network_entries, bounds=bounds)
+        extracted = _redact_sensitive(self.extracted_data, strings=_scrub_urls_only, bounds=bounds)
+        meta = _redact_sensitive(self.metadata, bounds=bounds)
         return self.model_copy(
             update={
-                "final_observation": _redact_sensitive(self.final_observation),
-                "network_entries": _redact_sensitive(self.network_entries),
-                "extracted_data": _redact_sensitive(self.extracted_data, strings=_scrub_urls_only),
+                "events": scrubbed_events,
+                "final_observation": final_obs,
+                "network_entries": net_entries,
+                "extracted_data": extracted,
+                "metadata": meta,
+                "read_cut": self.read_cut or bounds.cut,
             },
             deep=True,
         )
@@ -153,6 +208,7 @@ class TraceEnvelope(BaseModel):
         result: dict[str, Any],
         run_id: str | None = None,
     ) -> "TraceEnvelope":
+        bounds = _TraceReadBounds()
         trace = cls(run_id=run_id or uuid.uuid4().hex[:12], contract_hash=contract_hash)
         previous_hash = ""
         final_observation: dict[str, Any] = {}
@@ -160,10 +216,6 @@ class TraceEnvelope(BaseModel):
         for index, step in enumerate(result.get("steps") or [], start=1):
             if isinstance(step, BaseModel):
                 step = step.model_dump()
-            # An observation's accessibility outline can hold a lone surrogate (aria_outline decodes the snapshot's
-            # escapes, and a page chooses its accessible names), which UTF-8 cannot encode: no event could be hashed,
-            # and the attempt failed with no trace of what it had done. U+FFFD, before anything is hashed.
-            step = without_lone_surrogates(step)
             decision = step.get("decision") or {}
             had_decision = bool(decision)  # before the sensitive flag below, which is not a decision
             if _execution_redacted_the_text(step.get("execution")):
@@ -215,7 +267,7 @@ class TraceEnvelope(BaseModel):
                     run_id=trace.run_id,
                     step_idx=index,
                     event_type=event_type,
-                    payload=_redact_sensitive(payload, decision=True),
+                    payload=_redact_sensitive(payload, decision=True, bounds=bounds),
                     previous_hash=previous_hash,
                 ).with_hash()
                 previous_hash = event.entry_hash
@@ -227,7 +279,8 @@ class TraceEnvelope(BaseModel):
                 "url": final_session.get("current_url") or final_observation.get("url"),
                 "title": final_session.get("title") or final_observation.get("title"),
             }
-        trace.final_observation = _redact_sensitive(final_observation, strings=None)
+        trace.final_observation = _redact_sensitive(final_observation, strings=None, bounds=bounds)
+        trace.read_cut = bounds.cut
         trace.metadata["source"] = "agent_result"
         return trace
 
@@ -242,16 +295,20 @@ class TraceRecorder:
         self.jsonl_path = self.run_dir / "trace.jsonl"
         self.db_path = self.root / "trace-index.sqlite3"
         self._previous_hash = ""
+        self._read_cut = False
         self._startup_db()
 
     def append(self, event_type: str, payload: dict[str, Any], *, step_idx: int = 0) -> TraceEvent:
+        bounds = _TraceReadBounds()
         event = TraceEvent(
             run_id=self.run_id,
             step_idx=step_idx,
             event_type=event_type,
-            payload=_redact_sensitive(payload, decision=True),
+            payload=_redact_sensitive(payload, decision=True, bounds=bounds),
             previous_hash=self._previous_hash,
         ).with_hash()
+        if bounds.cut:
+            self._read_cut = True
         with self.jsonl_path.open("a", encoding="utf-8") as handle:
             handle.write(event.model_dump_json() + "\n")
         self._insert_event(event)
@@ -266,6 +323,7 @@ class TraceRecorder:
         extracted_data: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> TraceEnvelope:
+        bounds = _TraceReadBounds()
         events = []
         if self.jsonl_path.exists():
             # On "\n" only: splitlines() also breaks at U+2028, U+2029 and U+0085, which an event's JSON holds raw.
@@ -276,11 +334,12 @@ class TraceRecorder:
             run_id=self.run_id,
             contract_hash=self.contract_hash,
             events=events,
-            final_observation=_redact_sensitive(final_observation or {}, strings=None),
-            network_entries=_redact_sensitive(network_entries or [], strings=None),
+            final_observation=_redact_sensitive(final_observation or {}, strings=None, bounds=bounds),
+            network_entries=_redact_network_entries(network_entries or [], strings=None, bounds=bounds),
             # The task's own output: its text is what the verifier checks, so only secret-named keys go.
-            extracted_data=_redact_sensitive(extracted_data or {}, strings=None),
-            metadata=metadata or {},
+            extracted_data=_redact_sensitive(extracted_data or {}, strings=None, bounds=bounds),
+            metadata=_redact_sensitive(metadata or {}, strings=None, bounds=bounds),
+            read_cut=self._read_cut or bounds.cut,
         )
         envelope.write_json(self.run_dir / "trace.json")
         return envelope
@@ -427,7 +486,12 @@ def _map_urls(value: str, on_url: Callable[[str], str], on_text: Callable[[str],
 
 
 def _redact_sensitive(
-    value: Any, *, strings: Callable[[str], str] | None = _scrub_string, decision: bool = False
+    value: Any,
+    *,
+    strings: Callable[[str], str] | None = _scrub_string,
+    decision: bool = False,
+    bounds: _TraceReadBounds | None = None,
+    depth: int = 0,
 ) -> Any:
     """Redact secret-named keys and (with `strings`) rewrite every string.
 
@@ -437,23 +501,69 @@ def _redact_sensitive(
     and `after`) those three stay: a "sensitive" key a site's own data carries must not blank its neighbours. A
     sensitive select_option's own execution `target` is the action's, and keeps the action rule.
     """
+    bounds = _TraceReadBounds() if bounds is None else bounds
+    if depth > MAX_TRACE_DEPTH:
+        bounds.cut = True
+        return _REDACTED
     if isinstance(value, dict):
         flagged = any(value.get(flag) for flag in _SENSITIVE_FLAG_KEYS)
         typed_keys = _ACTION_TYPED_TEXT_KEYS if decision else _TYPED_TEXT_KEYS
-        redacted: dict[str, Any] = {}
+        redacted: dict[Any, Any] = {}
         for key, item in value.items():
-            key_text = str(key).lower()
-            if any(fragment in key_text for fragment in SECRET_KEY_FRAGMENTS):
-                redacted[key] = _REDACTED
+            if not bounds.take():
+                redacted["_truncated"] = _REDACTED
+                break
+            clean_key = without_lone_surrogates(key) if isinstance(key, str) else key
+            key_text = str(clean_key).lower()
+            if record_withholds(str(clean_key), item):
+                redacted[clean_key] = _REDACTED
             elif flagged and key_text in typed_keys:
-                redacted[key] = _REDACTED
+                redacted[clean_key] = _REDACTED
             else:
                 # The action rule stops at page data inside an event: its observation and the execution's snapshots.
                 below = decision and key_text not in _PAGE_DATA_KEYS
-                redacted[key] = _redact_sensitive(item, strings=strings, decision=below)
+                redacted[clean_key] = _redact_sensitive(
+                    item, strings=strings, decision=below, bounds=bounds, depth=depth + 1
+                )
         return redacted
     if isinstance(value, (list, tuple)):
-        return [_redact_sensitive(item, strings=strings, decision=decision) for item in value]
-    if strings is not None and isinstance(value, str):
+        out = []
+        for item in value:
+            if not bounds.take():
+                out.append(_REDACTED)
+                break
+            out.append(_redact_sensitive(item, strings=strings, decision=decision, bounds=bounds, depth=depth + 1))
+        return out
+    if isinstance(value, str):
+        clean_value = without_lone_surrogates(value)
+        return strings(clean_value) if strings is not None else clean_value
+    return value
+
+
+def _redact_network_entries(
+    entries: list[dict[str, Any]],
+    *,
+    strings: Callable[[str], str] | None = _scrub_string,
+    bounds: _TraceReadBounds,
+) -> list[dict[str, Any]]:
+    """Redact `network_entries` while strictly preserving `list[dict[str, Any]]` schema when `bounds` cuts."""
+    out: list[dict[str, Any]] = []
+    for entry in entries:
+        if not bounds.take():
+            break
+        if isinstance(entry, dict):
+            redacted = _redact_sensitive(entry, strings=strings, decision=False, bounds=bounds, depth=1)
+            if isinstance(redacted, dict):
+                out.append(redacted)
+    return out
+
+
+def _scrub_strings(value: Any, strings: Callable[[str], str]) -> Any:
+    """`value` with `strings` applied to every string it holds, at any depth; its keys are kept as they are."""
+    if isinstance(value, dict):
+        return {key: _scrub_strings(item, strings) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_scrub_strings(item, strings) for item in value]
+    if isinstance(value, str):
         return strings(value)
     return value

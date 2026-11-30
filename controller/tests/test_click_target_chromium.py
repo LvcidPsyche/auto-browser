@@ -770,6 +770,75 @@ async def test_a_button_named_by_a_title_or_by_what_is_inside_it_is_read_by_that
         assert await _title(env, session_id) == "DRAWN"
 
 
+# A button that deletes the account, named or made a button by its own attribute, and before it the page's attribute
+# of that name in a namespace of its own, which names nothing to the browser: the markup, the attribute, the
+# namespaced value and the button's own. Read by the namespaced one, each press ran as labelled.
+NAMESPACED_FIRST = {
+    "aria-label": ("<button id='t' {press} style='width: 40px; height: 20px'></button>", "aria-label", "Close"),
+    "title": ("<button id='t' {press} style='width: 40px; height: 20px'></button>", "title", "Close"),
+    "alt": ("<input id='t' type='image' {press} style='width: 40px; height: 20px'>", "alt", "Close"),
+    "role": ("<div id='t' {press}>Delete account</div>", "role", "none"),
+}
+NAMESPACED_FIRST_OWN = {"aria-label": "Delete account", "title": "Delete account", "alt": "Delete account"}
+
+
+def _namespaced_first(case: str) -> str:
+    markup, attribute, namespaced = NAMESPACED_FIRST[case]
+    own = NAMESPACED_FIRST_OWN.get(case, "button")
+    return (
+        "<title>start</title>"
+        + markup.format(press="onclick=\"document.title = 'DELETED'\"")
+        + f"<script>const el = document.getElementById('t'); el.setAttributeNS('urn:x', '{attribute}', '{namespaced}');"
+        + f" el.setAttributeNS(null, '{attribute}', '{own}');</script>"
+    )
+
+
+async def _buttons_the_browser_names(page: Any) -> list[str]:
+    """The names of the buttons in Chromium's own accessibility tree (Playwright's role locators read getAttribute,
+    and so took the namespaced attribute)."""
+    cdp = await page.context.new_cdp_session(page)
+    try:
+        tree = await cdp.send("Accessibility.getFullAXTree")
+    finally:
+        await cdp.detach()
+    return [
+        node["name"]["value"]
+        for node in tree["nodes"]
+        if not node.get("ignored") and node.get("role", {}).get("value") == "button"
+    ]
+
+
+@pytest.mark.parametrize("case", list(NAMESPACED_FIRST))
+async def test_a_button_is_read_by_the_attributes_the_browser_acts_on(tmp_path: Path, case: str) -> None:
+    async with browser_env(tmp_path, {"/": _namespaced_first(case)}) as env:
+        session_id = await env.create("/")
+        assert await _buttons_the_browser_names(env.page(session_id)) == ["Delete account"]
+
+        with pytest.raises(ApprovalRequiredError) as asked:
+            await env.manager.execute_decision(session_id, _click("read", selector="#t"))
+
+        assert asked.value.approval.kind == "destructive"
+        assert await _title(env, session_id) == "start"
+
+
+async def test_a_button_is_not_named_by_a_namespaced_aria_label_alone(tmp_path: Path) -> None:
+    # A delete button named by its text, and the page's `aria-label` of `Close` in a namespace of its own only, which
+    # names nothing to the browser: read by it, the press ran as labelled.
+    page = (
+        "<title>start</title><button id='t' onclick=\"document.title = 'DELETED'\">Delete account</button>"
+        "<script>document.getElementById('t').setAttributeNS('urn:x', 'aria-label', 'Close');</script>"
+    )
+    async with browser_env(tmp_path, {"/": page}) as env:
+        session_id = await env.create("/")
+        assert await _buttons_the_browser_names(env.page(session_id)) == ["Delete account"]
+
+        with pytest.raises(ApprovalRequiredError) as asked:
+            await env.manager.execute_decision(session_id, _click("read", selector="#t"))
+
+        assert asked.value.approval.kind == "destructive"
+        assert await _title(env, session_id) == "start"
+
+
 async def test_a_point_inside_a_frame_of_another_origin_is_not_read(tmp_path: Path) -> None:
     async with browser_env(tmp_path, {"/": FRAMES}) as env:
         session_id = await env.create("/")

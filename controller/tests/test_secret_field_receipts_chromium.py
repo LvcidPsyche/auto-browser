@@ -435,7 +435,7 @@ async def test_a_field_secret_only_while_the_text_goes_in_keeps_no_preview(tmp_p
 async def test_a_field_whose_page_sets_other_attributes_while_the_text_goes_in_shows_its_preview(
     tmp_path: Path, by: str
 ) -> None:
-    # The control for item 7: only the attributes is_sensitive_field reads are heard.
+    # The control for item 7: only the attributes field_reads_secret reads are heard.
     async with browser_env(tmp_path, {"/note": RESTYLED_WHILE_THE_TEXT_GOES_IN}) as env:
         session, records = await _typed_into(env, "/note", by, "Note", "#f", TEXT)
 
@@ -514,11 +514,13 @@ BUSY_AS_THE_HOLD_IS_MADE = (
     f"const until = performance.now() + {BUSY_MS}; while (performance.now() < until); }};</script>"
     '<textarea id="note" aria-label="Note"></textarea>'
 )
-# A page whose next read of an attribute, once text has gone into the field, throws: the hold's read as it is released.
+# A page whose next read of an attribute, once text has gone into the field, throws: the hold's read as it is released,
+# which reads a field's attributes in no namespace (getAttributeNS).
 A_READ_THROWS_ONCE_TYPED = (
     f'<title>note</title>{COUNTS_LISTENERS}<textarea id="note" aria-label="Note"></textarea><script>'
-    "document.getElementById(`note`).addEventListener(`input`, () => { const real = Element.prototype.getAttribute;"
-    " Element.prototype.getAttribute = function () { Element.prototype.getAttribute = real; throw new Error(`no`); };"
+    "document.getElementById(`note`).addEventListener(`input`, () => { const real = Element.prototype.getAttributeNS;"
+    " Element.prototype.getAttributeNS = function () {"
+    " Element.prototype.getAttributeNS = real; throw new Error(`no`); };"
     "}, { once: true });</script>"
 )
 

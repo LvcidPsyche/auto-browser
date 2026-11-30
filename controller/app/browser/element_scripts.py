@@ -23,9 +23,19 @@ from __future__ import annotations
 
 import json
 
+from ..pii_secret_fields import FIELD_ATTRIBUTES
 from .element_world import ELEMENT_REGISTRY_SCRIPT
 
 MARKER_ATTRIBUTE = "data-auto-browser-target"
+
+# (el, name) => the attribute of that name in no namespace, the one the browser acts on, by Element.prototype's
+# getAttributeNS taken as the script sets itself up: getAttribute answers the first attribute of that name, which a
+# page can put in a namespace of its own before the field's own (a `type` of submit before a password field's). The
+# one read of an attribute for the page scripts that decide what is shown of a field's text, what observe names an
+# element by and reports of it, and what a click's description reads: DOM_JS's `dom.fieldAttr`, and browser_scripts'
+# find_elements. tests/test_page_script_field_reads.py scans every script's source for a read made another way, and
+# lists the few it allows with why (the enabled check's, which reads as Playwright's does, among them).
+FIELD_ATTRIBUTE_JS = "((read) => (el, name) => read.call(el, null, name))(Element.prototype.getAttributeNS)"
 
 # DOM reads through the prototypes' own getters and methods, taken as the script
 # sets itself up. A form's named controls shadow the form's own properties, in
@@ -207,9 +217,9 @@ DOM_JS = """const dom = (() => {
     },
     // Into view, aligned each way with the view's 'start', 'center', 'end' or 'nearest' edge (scrollIntoView).
     align: (el, alignment) => scrollInto(el, { block: alignment, inline: alignment }),
-    attr: method(Element.prototype, 'getAttribute'),
-    has: method(Element.prototype, 'hasAttribute'),
-    unset: method(Element.prototype, 'removeAttribute'),
+    // (el, name): an attribute as the browser acts on it (FIELD_ATTRIBUTE_JS), null where it has none: every
+    // attribute a script reads, but the enabled check's and the upload marker's, each of which has a read of its own.
+    fieldAttr: /*__FIELD_ATTRIBUTE__*/,
     matches: method(Element.prototype, 'matches'),
     closest: method(Element.prototype, 'closest'),
     rect: method(Element.prototype, 'getBoundingClientRect'),
@@ -229,7 +239,7 @@ DOM_JS = """const dom = (() => {
     },
   };
   return dom;
-})();"""
+})();""".replace("/*__FIELD_ATTRIBUTE__*/", FIELD_ATTRIBUTE_JS)
 
 # What covers the element at (x, y): null when the pointer hits the element or
 # something inside it, through open shadow roots, else what it hits instead. A
@@ -250,8 +260,8 @@ _COVER_AT_JS = r"""(el, x, y) => {
   const target = labelsIt ? label.htmlFor : '';
   return {
     tag: word(dom.tag(hit).toLowerCase()),
-    id: word(dom.attr(hit, 'id')),
-    cls: word(dom.attr(hit, 'class')),
+    id: word(dom.fieldAttr(hit, 'id')),
+    cls: word(dom.fieldAttr(hit, 'class')),
     frame,
     inside,
     label: labelsIt,
@@ -286,9 +296,18 @@ _FOLLOW_LABEL_JS = """(el) => {
 # an element whose ARIA role takes aria-disabled. Ported from its injected
 # script (roleUtils.ts, injectedScript.ts). Of the implicit roles, only those
 # that take aria-disabled are listed: every other tag's role answers the same
-# as none here, so the role it would have does not change the answer.
+# as none here, so the role it would have does not change the answer. It reads
+# attributes as Playwright's check does, by getAttribute and hasAttribute, which
+# answer the first attribute of a name in any namespace, so that it waits on what
+# Playwright's waits on: measured on a link whose only `href`, a button whose only
+# `disabled` and a div whose only `role` are in a namespace of their own, which
+# Playwright's is_enabled reads as Playwright's reads decide
+# (tests/test_secret_names_chromium.py). Taken as the script
+# sets itself up, and read by this check alone.
 _IS_DISABLED_JS = (
     """(() => {
+  const playwrightAttr = ((read) => (el, name) => read.call(el, name))(Element.prototype.getAttribute);
+  const playwrightHas = ((read) => (el, name) => read.call(el, name))(Element.prototype.hasAttribute);
   const ARIA_DISABLED_ROLES = ['application', 'button', 'composite', 'gridcell', 'group', 'input', 'link', 'menuitem',
     'scrollbar', 'separator', 'tab', 'checkbox', 'columnheader', 'combobox', 'grid', 'listbox', 'menu', 'menubar',
     'menuitemcheckbox', 'menuitemradio', 'option', 'radio', 'radiogroup', 'row', 'rowheader', 'searchbox', 'select',
@@ -327,25 +346,26 @@ _IS_DISABLED_JS = (
   };
   const nativelyDisabled = (el) =>
     ['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'OPTION', 'OPTGROUP'].includes(dom.tag(el)) &&
-    (dom.has(el, 'disabled') || (dom.tag(el) === 'OPTION' && !!dom.closest(el, 'OPTGROUP[DISABLED]')) ||
+    (playwrightHas(el, 'disabled') || (dom.tag(el) === 'OPTION' && !!dom.closest(el, 'OPTGROUP[DISABLED]')) ||
       inDisabledFieldset(el));
   const nativelyFocusable = (el) => {
     const tag = dom.tag(el);
     if (['BUTTON', 'DETAILS', 'SELECT', 'TEXTAREA'].includes(tag)) return true;
-    if (tag === 'A' || tag === 'AREA') return dom.has(el, 'href');
+    if (tag === 'A' || tag === 'AREA') return playwrightHas(el, 'href');
     if (tag === 'INPUT') return !el.hidden;
     return false;
   };
-  const hasTabIndex = (el) => !Number.isNaN(Number(String(dom.attr(el, 'tabindex'))));
+  const hasTabIndex = (el) => !Number.isNaN(Number(String(playwrightAttr(el, 'tabindex'))));
   const focusable = (el) => !nativelyDisabled(el) && (nativelyFocusable(el) || hasTabIndex(el));
   const hasGlobalAria = (el, role) =>
-    GLOBAL_ARIA.some(([name, prohibited]) => !(prohibited && prohibited.includes(role || '')) && dom.has(el, name));
+    GLOBAL_ARIA.some(([name, prohibited]) => !(prohibited && prohibited.includes(role || '')) && playwrightHas(el, name));
   const conflictResolved = (el, role) => hasGlobalAria(el, role) || focusable(el);
   const explicitRole = (el) =>
-    (dom.attr(el, 'role') || '').split(' ').map((role) => role.trim()).find((role) => VALID_ROLES.includes(role)) || null;
+    (playwrightAttr(el, 'role') || '').split(' ').map((role) => role.trim()).find((role) => VALID_ROLES.includes(role))
+      || null;
   const headerCell = (el) => !!el && dom.tag(el) === 'TH';
   const dataCell = (el) => !!el && dom.tag(el) === 'TD' && !!((el.textContent || '').trim() || el.children.length > 0);
-  const link = (el) => (dom.has(el, 'href') ? 'link' : null);
+  const link = (el) => (playwrightHas(el, 'href') ? 'link' : null);
   const IMPLICIT_ROLES = {
     A: link,
     AREA: link,
@@ -364,7 +384,7 @@ _IS_DISABLED_JS = (
     },
     OPTGROUP: () => 'group',
     OPTION: () => 'option',
-    SELECT: (el) => (dom.has(el, 'multiple') || el.size > 1 ? 'listbox' : 'combobox'),
+    SELECT: (el) => (playwrightHas(el, 'multiple') || el.size > 1 ? 'listbox' : 'combobox'),
     TD: (el) => {
       const table = closestAcrossShadows(el, 'table');
       const role = table ? explicitRole(table) : '';
@@ -372,7 +392,7 @@ _IS_DISABLED_JS = (
     },
     TEXTAREA: () => 'textbox',
     TH: (el) => {
-      const scope = dom.attr(el, 'scope');
+      const scope = playwrightAttr(el, 'scope');
       if (scope === 'col' || scope === 'colgroup') return 'columnheader';
       if (scope === 'row' || scope === 'rowgroup') return 'rowheader';
       const next = el.nextElementSibling;
@@ -416,7 +436,7 @@ _IS_DISABLED_JS = (
   };
   const ariaDisabledInChain = (el) => {
     for (let at = el; at; at = dom.up(at)) {
-      const value = (dom.attr(at, 'aria-disabled') || '').toLowerCase();
+      const value = (playwrightAttr(at, 'aria-disabled') || '').toLowerCase();
       if (value === 'true') return true;
       if (value === 'false') return false;
     }
@@ -633,20 +653,22 @@ ELEMENT_FOCUS_PLACE_SCRIPT = f"""(el) => {{
   return ({_FOCUS_PLACE_JS})(el);
 }}"""
 
-# A field's own attributes, as is_sensitive_field reads them. Needs `dom`. The names are the hold's too, which hears
-# a change of any of them (_HELD_FIELD_JS), and but for id the approval's, which reads an editor's block that carries
-# one of them, or a role (NAMED_FIELDS_SCRIPT). An object literal, whose properties are its own whatever a page has
-# defined on Object.prototype.
-_FIELD_ATTRIBUTE_NAMES = ("type", "name", "id", "placeholder", "aria-label", "autocomplete")
+# A field's own attributes, as field_reads_secret reads them. Needs `dom`. Each is read as the browser acts on it, in
+# no namespace (dom.fieldAttr, FIELD_ATTRIBUTE_JS). The names are the hold's too, which hears a change of any of them
+# (_HELD_FIELD_JS), and but for id the approval's, which reads an editor's block that carries one of them, or a role
+# (NAMED_FIELDS_SCRIPT). An object literal, whose properties are its own whatever a page has defined on
+# Object.prototype.
+_FIELD_ATTRIBUTE_NAMES = FIELD_ATTRIBUTES
 _NAMING_ATTRIBUTES = [*(name for name in _FIELD_ATTRIBUTE_NAMES if name != "id"), "role"]
 _FIELD_ATTRIBUTES_JS = (
-    "(node) => {\n    const read = (name) => dom.attr(node, name) || '';\n    return {\n"
+    "(node) => {\n    const read = (name) => dom.fieldAttr(node, name) || '';\n    return {\n"
     + "".join(f"      '{name}': read('{name}'),\n" for name in _FIELD_ATTRIBUTE_NAMES)
     + "    };\n  }"
 )
 # The same attributes of a field on its own, for the TOTP autofill's look at a field it might type a code into
 # (actions._find_one_time_code_field). It runs in the page's own world, on a locator, by Element.prototype's
-# getAttribute (see DOM_JS): a copy of its own read them through the field's, which a page can define on the field.
+# getAttributeNS (FIELD_ATTRIBUTE_JS): a copy of its own read them through the field's, which a page can define on the
+# field.
 FIELD_ATTRIBUTES_SCRIPT = f"""(el) => {{
   {DOM_JS}
   return ({_FIELD_ATTRIBUTES_JS})(el);
@@ -664,7 +686,7 @@ FIELD_ATTRIBUTES_SCRIPT = f"""(el) => {{
 # the page has made of EventTarget.prototype, and one that threw as it went on ended the take with those before it
 # left on the node, and as it came off left those after it. A hold one of whose listeners did not go on cannot hear
 # every move, and says focus left; a release whose removal of one threw takes the others off and then throws.
-# read(hold): the node's own attributes, as is_sensitive_field reads them, while it is still the innermost focused
+# read(hold): the node's own attributes, as field_reads_secret reads them, while it is still the innermost focused
 # element of its root, focus never left it and the page changed none of those attributes; else null. One the page
 # took out of its document is no root's focused element. A change of one is heard by an observer taken with the
 # hold (bound as the script sets itself up, as DOM_JS is), and each read takes its pending records first: a field
@@ -827,7 +849,7 @@ NAMED_FIELDS_SCRIPT = f"""(el) => {{
   const takesText = (node, itself) =>
     dom.matches(node, 'input, textarea, select')
       ? dom.tag(node) !== 'INPUT' || !noText.includes(inputType(node))
-      : dom.editable(node) && (itself || editingHost(node) || naming.some((name) => dom.has(node, name)));
+      : dom.editable(node) && (itself || editingHost(node) || naming.some((name) => dom.fieldAttr(node, name) !== null));
   const fields = new Set();
   let frame = false;
   const look = (node, itself = false) => {{
@@ -876,7 +898,7 @@ NAMED_FIELDS_SCRIPT = f"""(el) => {{
     for (let at = node, steps = 0; at; at = dom.flatUp(at), steps += 1) {{
       if (steps === dom.STEPS) return true;
       if (dom.type(at) !== 1) continue;
-      if (dom.has(at, 'inert')) return true;
+      if (dom.fieldAttr(at, 'inert') !== null) return true;
       if (!dialogs.length) {{
         if (dom.matches(at, ':modal')) break;
       }} else if (dialogs.includes(at)) {{
@@ -1021,21 +1043,26 @@ UPLOAD_LANDED_SCRIPT = """(el, [nonce, name, size], registry) => {
 # Removes the marker from every element of the document that carries it, open
 # shadow roots included, and from the element itself wherever it is now, and
 # removes the mark's listeners. Closed shadow roots and frames are not walked. Runs whether or not the element is still
-# there, so it is a world function of its own, not an element script.
+# there, so it is a world function of its own, not an element script. The marker is read and removed as
+# UPLOAD_MARK_SCRIPT's setAttribute wrote it, the first attribute of its name, by the prototype's methods taken as the
+# script sets itself up.
 UPLOAD_UNMARK_SCRIPT = f"""(elementId, nonce) => {{
   {DOM_JS}
   const registry = {ELEMENT_REGISTRY_SCRIPT};
+  const unmark = ((read, remove) => (node) => {{
+    if (read.call(node, '{MARKER_ATTRIBUTE}') === nonce) remove.call(node, '{MARKER_ATTRIBUTE}');
+  }})(Element.prototype.getAttribute, Element.prototype.removeAttribute);
   const roots = [document];
   for (let index = 0; index < roots.length; index += 1) {{
     for (const node of roots[index].querySelectorAll('*')) {{
       const shadow = dom.shadowRoot(node);
       if (shadow) roots.push(shadow);
-      if (dom.attr(node, '{MARKER_ATTRIBUTE}') === nonce) dom.unset(node, '{MARKER_ATTRIBUTE}');
+      unmark(node);
     }}
   }}
   const record = registry.uploads.get(nonce);
   const el = record ? record.input : registry.element(elementId);
-  if (el && dom.attr(el, '{MARKER_ATTRIBUTE}') === nonce) dom.unset(el, '{MARKER_ATTRIBUTE}');
+  if (el) unmark(el);
   if (el && record) {{
     for (const type of ['input', 'change']) el.removeEventListener(type, record.listener, {{ capture: true }});
   }}
