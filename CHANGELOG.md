@@ -94,6 +94,11 @@ All notable changes to auto-browser are documented here.
   secret/unread `type` approvals are stored as keyed digests, `_actions_match` and `_needs_held_text` match and
   restore held text cleanly across reuse and `field_read` transitions, SQLite enables `PRAGMA secure_delete = ON`,
   and startup migrates pre-1.19.1 plaintext secret/unread records with a one-time `VACUUM`.
+- **Type action previews now show typed text only for ordinary read-write text fields that read not secret in the
+  isolated world, and report `text_redacted_reason` when withheld.** Both `element_id` and selector-mode `type` holds
+  now run inside the isolated `PageWorld` (`FocusedField`) so main-world prototype or `document.activeElement`
+  spoofing cannot trick a preview into showing a password, check closed shadow roots via a single bounded CDP
+  `DOM.describeNode` call, and propagate `text_redacted_reason` into trace events and Playwright exports.
 - **Secret field names are now judged by one unified linear rule across DOM reads, approvals, network headers,
   witness receipts, run traces, and tool-call URL previews, and page scripts read attributes strictly in the null
   namespace (`getAttributeNS(null, ...)`).** Before, separate surfaces checked different word lists (missing names
