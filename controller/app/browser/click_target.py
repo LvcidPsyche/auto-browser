@@ -457,7 +457,7 @@ DESCRIBE_TARGET_SCRIPT = (
   // A role is its first token, whatever its case and the spaces around it, here as in the answer below: matched
   // as the attribute's whole text, the text inside role="menuitem button" was described itself, no button.
   const ROLES = ['button', 'menuitem'];
-  const roleOf = (node) => (dom.attr(node, 'role') || '').trim().split(/\s+/)[0].toLowerCase();
+  const roleOf = (node) => (dom.fieldAttr(node, 'role') || '').trim().split(/\s+/)[0].toLowerCase();
   const isButton = (node) => dom.matches(node, 'button, input, a[href]') || ROLES.includes(roleOf(node));
   let target = null;
   let label = null;
@@ -507,8 +507,11 @@ DESCRIBE_TARGET_SCRIPT = (
   const submits = (tag === 'button' && type === 'submit')
     || (tag === 'input' && (type === 'submit' || type === 'image'));
   const cut = (value) => (typeof value === 'string' ? value.slice(0, limit) : '');
-  const labels = [cut(dom.attr(target, 'aria-label')), cut(dom.text(target)), cut(dom.attr(target, 'title'))];
-  if (tag === 'input') labels.push(cut(target.value), cut(dom.attr(target, 'alt')));
+  // Each attribute read as the browser acts on it, in no namespace (dom.fieldAttr).
+  const labels = [
+    cut(dom.fieldAttr(target, 'aria-label')), cut(dom.text(target)), cut(dom.fieldAttr(target, 'title')),
+  ];
+  if (tag === 'input') labels.push(cut(target.value), cut(dom.fieldAttr(target, 'alt')));
   // Its label elements name it too, whichever of the two was pressed: an icon button is often named by one. Read only
   // where its kind has them (dom.labels): a form has none, and a control named labels answered for them there.
   const outside = dom.labels(target).slice(0, 4);
@@ -516,7 +519,7 @@ DESCRIBE_TARGET_SCRIPT = (
   // An icon button is often named on what is inside it: a label, a title or alt text on the icon.
   const named = dom.all(target, '[aria-label], [title], [alt]');
   for (let index = 0; index < named.length && index < 4; index += 1) {
-    for (const name of ['aria-label', 'title', 'alt']) labels.push(cut(dom.attr(named[index], name)));
+    for (const name of ['aria-label', 'title', 'alt']) labels.push(cut(dom.fieldAttr(named[index], name)));
   }
   // An SVG carries its name in a <title>, which is not rendered, and shows text in <text>. innerText has neither
   // where the button is an <svg> (an SVG element has no innerText), and no <title> anywhere.

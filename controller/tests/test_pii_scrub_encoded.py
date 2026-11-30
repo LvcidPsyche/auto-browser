@@ -350,7 +350,6 @@ NOT_SECRET_NAMES = [
     "colors[]",
     "page[0]",
     "monkey[]",
-    "tokens[]",
     "user[name][1]",
     "spin",
     "pinned",
@@ -386,6 +385,8 @@ SECRET_NAMES = [
     "secret_key",
     "apiKey",
     "x-api-key",
+    # `tokens` reads plain only as a whole name: `tokens[]` is a name of a list of tokens.
+    "tokens[]",
 ]
 
 

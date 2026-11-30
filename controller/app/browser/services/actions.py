@@ -35,6 +35,7 @@ from ...models import (
     BrowserActionDecision,
     totp_host_allowed,
 )
+from ...pii_secret_fields import field_reads_secret
 from ...utils import error_text, error_text_for_log, spawn_background_task
 from ...webhooks import dispatch_approval_event
 from ...witness import WitnessApproval
@@ -549,7 +550,7 @@ def _tab_count(snapshot: dict[str, Any]) -> int | None:
 def _reads_not_secret(attributes: Mapping[str, Any] | None) -> bool:
     """Whether a read through a type's hold says its node is not secret; None is no read (no node held, one that
     did not keep focus, or one whose page changed one of the attributes read since the take)."""
-    return attributes is not None and not BrowserActionService.is_sensitive_field(attributes)
+    return attributes is not None and not field_reads_secret(attributes)
 
 
 async def _is_enabled(locator: Any, budget: _Budget) -> bool:
@@ -1585,7 +1586,7 @@ class BrowserActionService:
         try:
             named = await _answered_soon(self._named_fields(session.page, decision))
             fields = named["fields"]
-            if any(self.is_sensitive_field(field) for field in [*fields, *named["idle"]]):
+            if any(field_reads_secret(field) for field in [*fields, *named["idle"]]):
                 return "secret"
             return "plain" if fields and not named["frame"] else "unread"
         except Exception:
@@ -1692,20 +1693,6 @@ class BrowserActionService:
             return
         payload.pop("text_redacted", None)
         payload.update(preview)
-
-    @staticmethod
-    def is_sensitive_field(attributes: Mapping[str, Any]) -> bool:
-        """Whether a field's own attributes (type, name, id, autocomplete, placeholder, label) say it is secret."""
-        input_type = (attributes.get("type") or "").strip().lower()
-        if input_type == "password":
-            return True
-
-        autocomplete = (attributes.get("autocomplete") or "").strip().lower()
-        if autocomplete in {"current-password", "new-password", "one-time-code"}:
-            return True
-
-        haystack = " ".join(str(value or "") for value in attributes.values()).lower()
-        return bool(re.search(r"password|passcode|otp|one[- ]time|verification|token|secret|2fa|mfa", haystack))
 
     async def locator_center(self, locator: Any, *, timeout_ms: float | None = None) -> tuple[float, float] | None:
         """The middle of the box of the element ``locator`` finds, or None. ``timeout_ms`` (a click's, from its

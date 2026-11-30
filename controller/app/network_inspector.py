@@ -53,6 +53,7 @@ if TYPE_CHECKING:
     from playwright.async_api import BrowserContext, Page, Request, Response
 
     from .pii_scrub import PiiScrubber
+from . import pii_secret_fields
 from .utils import UTC, error_text_for_log, quoted_for_log, spawn_background_task
 
 logger = logging.getLogger(__name__)
@@ -504,15 +505,16 @@ _SENSITIVE_HEADER_SUBSTRINGS = ("token", "secret", "password", "apikey")
 _HEADER_WORD_SPLIT = re.compile(r"[-_]")
 
 # Headers whose value is a URL, and can carry its query string's secrets.
-_URL_HEADER_NAMES = frozenset({"referer", "location"})
+_URL_HEADER_NAMES = frozenset({"referer", "location", "content-location"})
 
 
 _QUERY_TOO_LONG = "[QUERY TOO LONG]"
 _FRAGMENT_TOO_LONG = "[FRAGMENT TOO LONG]"
 
 
-def _is_sensitive_header(lowered: str) -> bool:
-    if lowered in _SENSITIVE_HEADER_NAMES:
+def _is_sensitive_header(name: str) -> bool:
+    lowered = name.lower()
+    if lowered in _SENSITIVE_HEADER_NAMES or pii_secret_fields.names_a_secret(name):
         return True
     if any(part in lowered for part in _SENSITIVE_HEADER_SUBSTRINGS):
         return True
@@ -530,10 +532,9 @@ def _mask_sensitive_headers(
     masked: dict[str, str] = {}
     redacted = False
     for name, value in headers.items():
-        lowered = name.lower()
-        if _is_sensitive_header(lowered):
+        if _is_sensitive_header(name):
             masked[name] = "[MASKED]"
-        elif lowered in _URL_HEADER_NAMES:
+        elif name.lower() in _URL_HEADER_NAMES:
             masked[name], hit = scrub_url(value, scrubber, max_bytes)
             redacted = redacted or hit
         else:
@@ -559,9 +560,9 @@ def scrub_url(url: str, scrubber: "PiiScrubber | None", max_bytes: int) -> tuple
     path, _, query = head.partition("?")
     # The cap is in bytes: a character can take up to four. "surrogatepass" keeps a lone surrogate in a URL
     # from raising.
-    if _byte_length(query) > max_bytes:
+    if len(query) > max_bytes or _byte_length(query) > max_bytes:
         return f"{path}?{_QUERY_TOO_LONG}", True
-    fragment_too_long = _byte_length(fragment) > max_bytes
+    fragment_too_long = len(fragment) > max_bytes or _byte_length(fragment) > max_bytes
     try:
         scrubbed, hits = scrubber.url(head if fragment_too_long else url)
     except Exception as exc:
