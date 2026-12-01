@@ -4,6 +4,7 @@ import os
 import posixpath
 import random
 import re
+import string
 from functools import lru_cache
 from pathlib import PurePosixPath
 from typing import Literal
@@ -198,10 +199,17 @@ class Settings(BaseSettings):
     isolated_browser_cpus: float = Field(0.0, alias="ISOLATED_BROWSER_CPUS")
     isolated_takeover_host: str = Field("127.0.0.1", alias="ISOLATED_TAKEOVER_HOST")
     isolated_takeover_scheme: str = Field("http", alias="ISOLATED_TAKEOVER_SCHEME")
+    # May carry {port} (the host port Docker published for the container's noVNC, always, even when the URL itself
+    # has no port) and {session_id}. A proxy that maps a path to a container needs one of them: with a bare path
+    # every isolated session hands out the same link, and a person can be sent to another session's browser.
     isolated_takeover_path: str = Field(
         "/vnc.html?autoconnect=true&resize=scale",
         alias="ISOLATED_TAKEOVER_PATH",
     )
+    # The port put in an isolated session's takeover URL. auto: the host port Docker published for the
+    # container's noVNC (the old behaviour). none: no port at all, for a reverse proxy that serves the takeover
+    # host on 443 and forwards to the container itself. A number: that fixed external port instead.
+    isolated_takeover_port: str = Field("auto", alias="ISOLATED_TAKEOVER_PORT")
     # per_session gives each docker_ephemeral browser its own bridge network,
     # joined by the controller, so one session's browser cannot reach another's
     # Playwright server (9223), noVNC (6080) or the shared browser-node. shared
@@ -557,6 +565,37 @@ class Settings(BaseSettings):
         if isinstance(value, float) and not math.isfinite(value):
             raise ValueError(f"{info.field_name} must be a finite number, got {value!r}")
         return value
+
+    @field_validator("isolated_takeover_path")
+    @classmethod
+    def _validate_takeover_path(cls, value: str) -> str:
+        # A typo here would otherwise fail at the first session, not at startup, which is where the port validator
+        # already puts it.
+        try:
+            names = {name for _, name, _, _ in string.Formatter().parse(value) if name is not None}
+        except ValueError as exc:
+            raise ValueError(f"ISOLATED_TAKEOVER_PATH is not a valid template: {exc}") from exc
+        unknown = names - {"port", "session_id"}
+        if unknown:
+            raise ValueError(
+                "ISOLATED_TAKEOVER_PATH may only use {port} and {session_id}, not "
+                + ", ".join("{" + name + "}" for name in sorted(unknown))
+            )
+        return value
+
+    @field_validator("isolated_takeover_port")
+    @classmethod
+    def _validate_takeover_port(cls, value: str) -> str:
+        text = (value or "").strip().lower()
+        if text in {"", "auto"}:
+            return "auto"
+        if text in {"none", "omit"}:
+            return "none"
+        if text.isdigit() and 1 <= int(text) <= 65535:
+            return str(int(text))
+        raise ValueError(
+            "ISOLATED_TAKEOVER_PORT must be 'auto', 'none', or a port number between 1 and 65535"
+        )
 
     @field_validator("cron_timezone", mode="before")
     @classmethod
