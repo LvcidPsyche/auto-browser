@@ -30,11 +30,14 @@ const HUGE = %(huge)d;
 const MODE = %(mode)s;
 const big = (c, short) => (MODE === 'huge' ? c.repeat(HUGE) : short);
 const bigUrl = (c) => (MODE === 'huge' ? 'https://example.com/' + c.repeat(HUGE) : 'https://example.com/a?b=c');
+// find_elements reads a field's attributes by Element.prototype's getAttributeNS, which here reads the fake's own.
+Element.prototype.getAttributeNS = function (namespace, name) { return this.getAttributeNS(namespace, name); };
 function fake(tag, attrs, extra) {
   return Object.assign({
     tagName: tag.toUpperCase(), innerText: 'label', textContent: 'label', value: '', checked: false, multiple: false,
     size: 0, isContentEditable: false, labels: [], disabled: false, className: '',
     getAttribute: (name) => (name in attrs ? attrs[name] : null),
+    getAttributeNS: (namespace, name) => (namespace === null && name in attrs ? attrs[name] : null),
     hasAttribute: (name) => name in attrs,
     querySelector: () => null,
     closest: () => null,
@@ -52,8 +55,11 @@ const link = fake('a', { name: big('n', 'go'), type: big('t', 'button'), role: b
       : sel === 'img[src]' ? [{ src: bigUrl('s') }] : []),
 });
 const field = fake('input', { type: big('y', 'text'), name: big('f', 'email') }, { id: big('j', 'email-field') });
+const formAttribute = (name) => (name === 'action' ? big('a', '/login') : name === 'method' ? big('m', 'post') : null);
 const form = {
-  getAttribute: (name) => (name === 'action' ? big('a', '/login') : name === 'method' ? big('m', 'post') : null),
+  getAttribute: formAttribute,
+  // The forms outline reads the form's action and method in no namespace, as the browser acts on them.
+  getAttributeNS: (namespace, name) => (namespace === null ? formAttribute(name) : null),
   querySelectorAll: () => [field],
 };
 globalThis.window = {

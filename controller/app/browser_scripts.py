@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping
 from typing import Any
 
-from .browser.element_scripts import DOM_JS
+from .browser.element_scripts import DOM_JS, FIELD_ATTRIBUTE_JS
+from .pii_secret_fields import FIELD_ATTRIBUTES, field_reads_secret
 
 # Injected before every page load via add_init_script().
 # Removes automation signals, mocks realistic browser properties.
@@ -292,15 +292,15 @@ def _cap_field(field: Any) -> dict[str, Any] | None:
     return capped
 
 
-def cap_found_elements(elements: Any, context: int, is_secret_field: Callable[[Mapping[str, Any]], bool]) -> Any:
+def cap_found_elements(elements: Any, context: int) -> Any:
     """What find_elements returns, made safe again on the Python side.
 
     The scripts cap their strings, in the controller's isolated world, where the page's own JS cannot replace
     String.prototype.slice to get a megabyte through as it could in its own (NAV-12); every string is cut again here
     all the same, a second bound that holds whatever world ran them. A field's `value` is
-    withheld (null, `value_redacted: true`) when `is_secret_field` says its attributes (sent by the script as `field`,
-    which is removed) name a password, a one-time code and the like, or when one was too long to read whole; the type
-    action does not echo such values either.
+    withheld (null, `value_redacted: true`) when its attributes (sent by the script as `field`, which is removed) name
+    a password, a one-time code, a card's security code and the like, or when one was too long to read whole; the
+    type action does not echo such values either.
     """
     caps = {**_FOUND_FIELD_CAPS, "context_text": AB_MATCH_MAX + 2 * context}
     if not isinstance(elements, list):
@@ -316,7 +316,7 @@ def cap_found_elements(elements: Any, context: int, is_secret_field: Callable[[M
             if (
                 field is not None
                 and element.get("value")
-                and (field.get("truncated") is True or is_secret_field(field))
+                and (field.get("truncated") is True or field_reads_secret(field))
             ):
                 element["value"] = None
                 element["value_redacted"] = True
@@ -341,7 +341,10 @@ def with_ab_cap(source: str) -> str:
 # properties (those of its prototypes: its tag, id, attributes, text, editability, box, closest, querySelector and
 # querySelectorAll) goes through DOM_JS's getters and methods: a form's named controls answer for its own properties in
 # this world too (in <form><input name="getAttribute"></form>, form.getAttribute is that input), and for those it does
-# not have, which are read only on a kind of element that has them (an element's labels, disabled and href).
+# not have, which are read only on a kind of element that has them (an element's labels, disabled and href). Every
+# attribute it reads, a field's or another element's, is read as the browser acts on it, in no namespace (dom.fieldAttr,
+# element_scripts.FIELD_ATTRIBUTE_JS): one a page puts in a namespace of its own is none to the browser, and an
+# aria-labelledby there named a field by the text of the element it pointed at.
 #
 # A field's *value* is never used as its name. The previous fallback chain did,
 # so a password typed into a field with no placeholder became that field's
@@ -367,8 +370,8 @@ _ELEMENT_NAMING_JS = (
 
   function abName(el) {
     const tag = dom.tagName(el).toLowerCase();
-    const type = (dom.attr(el, 'type') || '').toLowerCase();
-    const labelledBy = (dom.attr(el, 'aria-labelledby') || '')
+    const type = (dom.fieldAttr(el, 'type') || '').toLowerCase();
+    const labelledBy = (dom.fieldAttr(el, 'aria-labelledby') || '')
       .split(/\s+/)
       .filter(Boolean)
       .map((id) => document.getElementById(id))
@@ -377,7 +380,7 @@ _ELEMENT_NAMING_JS = (
       .filter(Boolean)
       .join(' ');
     if (labelledBy) return labelledBy;
-    const aria = abClean(dom.attr(el, 'aria-label'));
+    const aria = abClean(dom.fieldAttr(el, 'aria-label'));
     if (aria) return aria;
     const fromLabels = dom.labels(el).map(abLabelText).filter(Boolean).join(' ');
     if (fromLabels) return fromLabels;
@@ -386,14 +389,14 @@ _ELEMENT_NAMING_JS = (
       if (caption) return caption;
     }
     if (tag === 'img' || (tag === 'input' && type === 'image')) {
-      const alt = abClean(el.getAttribute('alt'));
+      const alt = abClean(dom.fieldAttr(el, 'alt'));
       if (alt) return alt;
     }
     // What a field holds is its value, not its name. That covers rich-text
     // editors (contenteditable) and ARIA widgets whose content is their value
     // as well as native inputs: typed text into any of them must not come back
     // as the element's label.
-    const explicitRole = abClean(dom.attr(el, 'role')).split(' ')[0];
+    const explicitRole = abClean(dom.fieldAttr(el, 'role')).split(' ')[0];
     const isField = tag === 'input' || tag === 'textarea' || tag === 'select'
       || dom.editable(el)
       || ['textbox', 'searchbox', 'combobox', 'spinbutton', 'slider'].includes(explicitRole);
@@ -401,24 +404,24 @@ _ELEMENT_NAMING_JS = (
       const text = abClean(dom.text(el));
       if (text) return text;
       const image = dom.first(el, 'img[alt]');
-      const alt = image ? abClean(image.getAttribute('alt')) : '';
+      const alt = image ? abClean(dom.fieldAttr(image, 'alt')) : '';
       if (alt) return alt;
     }
     return abClean(
-      dom.attr(el, 'title')
-        || dom.attr(el, 'placeholder')
-        || dom.attr(el, 'name')
+      dom.fieldAttr(el, 'title')
+        || dom.fieldAttr(el, 'placeholder')
+        || dom.fieldAttr(el, 'name')
         || dom.id(el)
-        || (tag === 'a' ? el.getAttribute('href') : '')
+        || (tag === 'a' ? dom.fieldAttr(el, 'href') : '')
     );
   }
 
   function abRole(el) {
-    const explicit = abCap(abClean(dom.attr(el, 'role')).split(' ')[0], AB_ATTR_MAX);
+    const explicit = abCap(abClean(dom.fieldAttr(el, 'role')).split(' ')[0], AB_ATTR_MAX);
     if (explicit) return explicit;
     const tag = dom.tagName(el).toLowerCase();
-    const type = (dom.attr(el, 'type') || 'text').toLowerCase();
-    if (tag === 'a') return el.hasAttribute('href') ? 'link' : 'generic';
+    const type = (dom.fieldAttr(el, 'type') || 'text').toLowerCase();
+    if (tag === 'a') return dom.fieldAttr(el, 'href') !== null ? 'link' : 'generic';
     if (tag === 'button' || tag === 'summary') return 'button';
     if (tag === 'textarea') return 'textbox';
     if (tag === 'select') return el.multiple || el.size > 1 ? 'listbox' : 'combobox';
@@ -437,10 +440,11 @@ _ELEMENT_NAMING_JS = (
   }
 
   function abChecked(el) {
-    const aria = dom.attr(el, 'aria-checked') || dom.attr(el, 'aria-pressed') || dom.attr(el, 'aria-selected');
+    const aria = dom.fieldAttr(el, 'aria-checked') || dom.fieldAttr(el, 'aria-pressed')
+      || dom.fieldAttr(el, 'aria-selected');
     if (aria === 'true' || aria === 'mixed') return aria === 'true' ? true : 'mixed';
     if (aria === 'false') return false;
-    const type = (dom.attr(el, 'type') || '').toLowerCase();
+    const type = (dom.fieldAttr(el, 'type') || '').toLowerCase();
     if (dom.tagName(el).toLowerCase() === 'input' && (type === 'checkbox' || type === 'radio')) {
       return Boolean(el.checked);
     }
@@ -453,7 +457,7 @@ _ELEMENT_NAMING_JS = (
     return {
       tag: dom.tagName(el).toLowerCase(),
       element_id: elementIds ? elementIds.idOf(el) : null,
-      name: abCap(dom.attr(el, 'name'), AB_ATTR_MAX),
+      name: abCap(dom.fieldAttr(el, 'name'), AB_ATTR_MAX),
       id: abCap(dom.id(el) || null, AB_ATTR_MAX),
       label: abSlice(abName(el), 120)
     };
@@ -519,11 +523,11 @@ INTERACTABLES_SCRIPT = _with_element_naming(
       element_id: elementId,
       selector_hint: elementId ? `[data-operator-id="${elementId}"]` : null,
       tag: dom.tagName(el).toLowerCase(),
-      type: abCap(dom.attr(el, 'type'), AB_ATTR_MAX),
+      type: abCap(dom.fieldAttr(el, 'type'), AB_ATTR_MAX),
       role: abRole(el),
       label: abSlice(abName(el), 160),
       checked: abChecked(el),
-      disabled: Boolean((HAS_DISABLED.includes(kind) && el.disabled) || dom.attr(el, 'aria-disabled') === 'true'),
+      disabled: Boolean((HAS_DISABLED.includes(kind) && el.disabled) || dom.fieldAttr(el, 'aria-disabled') === 'true'),
       href: abCapUrl((HAS_HREF.includes(kind) && el.href) || null),
       bbox: {
         x: Math.round(rect.x),
@@ -590,16 +594,16 @@ PAGE_SUMMARY_SCRIPT = _with_element_naming(
   const forms = Array.from(document.forms)
     .slice(0, 3)
     .map((form) => ({
-      action: abCapUrl(dom.attr(form, 'action') || null),
-      method: abCap((dom.attr(form, 'method') || 'get').toLowerCase(), AB_ATTR_MAX),
+      action: abCapUrl(dom.fieldAttr(form, 'action') || null),
+      method: abCap((dom.fieldAttr(form, 'method') || 'get').toLowerCase(), AB_ATTR_MAX),
       fields: Array.from(dom.all(form, 'input, textarea, select, button'))
         .slice(0, 8)
         .map((field) => ({
           tag: field.tagName.toLowerCase(),
-          type: abCap(field.getAttribute('type') || null, AB_ATTR_MAX),
-          name: abCap(field.getAttribute('name') || null, AB_ATTR_MAX),
+          type: abCap(dom.fieldAttr(field, 'type') || null, AB_ATTR_MAX),
+          name: abCap(dom.fieldAttr(field, 'name') || null, AB_ATTR_MAX),
           label: abSlice(abName(field), 80),
-          disabled: Boolean(field.disabled || field.getAttribute('aria-disabled') === 'true')
+          disabled: Boolean(field.disabled || dom.fieldAttr(field, 'aria-disabled') === 'true')
         }))
     }));
 
@@ -700,9 +704,12 @@ EXTRACT_PROFILE_SCRIPT = with_ab_cap(
 
 # The fields both find_elements modes return for an element. A value, id or class that was cut says so
 # (`<field>_truncated: true`), because a client reads a value back to check what it typed and builds selectors from id
-# and class. `field` carries what the Python side needs to decide whether the value is a secret (see
-# cap_found_elements); it never reaches the caller.
-_FIND_FIELDS_JS = r"""
+# and class. `field` carries what the Python side needs to decide whether the value is a secret, the attributes
+# field_reads_secret reads (see cap_found_elements), each as the browser acts on it (FIELD_ATTRIBUTE_JS). It never
+# reaches the caller.
+_FIND_FIELDS_JS = (
+    r"""
+  const abFieldAttr = /*__FIELD_ATTRIBUTE__*/;
   function abFoundFields(el) {
     const out = {};
     const raw = {
@@ -717,8 +724,8 @@ _FIND_FIELDS_JS = r"""
     out.href = abCapUrl(el.href || null);
     if (out.value) {
       out.field = {};
-      for (const name of ['type', 'name', 'id', 'autocomplete', 'placeholder', 'aria-label']) {
-        const attr = el.getAttribute(name) || '';
+      for (const name of /*__FIELD_ATTRIBUTES__*/) {
+        const attr = abFieldAttr(el, name) || '';
         out.field[name] = abCap(attr, AB_FIELD_ATTR_MAX);
         if (out.field[name] !== attr) out.field.truncated = true;
       }
@@ -726,6 +733,9 @@ _FIND_FIELDS_JS = r"""
     return out;
   }
 """.replace("AB_FIELD_ATTR_MAX", str(AB_FIELD_ATTR_MAX))
+    .replace("/*__FIELD_ATTRIBUTES__*/", json.dumps(FIELD_ATTRIBUTES))
+    .replace("/*__FIELD_ATTRIBUTE__*/", FIELD_ATTRIBUTE_JS)
+)
 
 
 def _with_find_fields(source: str) -> str:

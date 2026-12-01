@@ -42,12 +42,14 @@ def test_a_long_name_is_not_kept_alive_by_the_cache() -> None:
 
 
 @pytest.mark.parametrize("length", [255, 256, 257, 300, 5000])
-def test_names_either_side_of_the_cache_bound_are_answered_alike(length: int) -> None:
-    padding = "x" * (length - len("_password"))
+def test_a_name_reads_secret_past_the_cache_bound_and_by_its_words_within_it(length: int) -> None:
+    secret = "x" * (length - len("_password")) + "_password"
+    plain = "x" * (length - len("_nothing")) + "_nothing"
 
-    assert names_a_secret(padding + "_password")
-    assert not names_a_secret(padding + "_nothing")
-    assert names_a_secret(padding + "_password")  # asked twice: once cached or not, the same answer
+    assert names_a_secret(secret)
+    # Past the bound a name is not read at all: it reads as secret, whatever it says.
+    assert names_a_secret(plain) is (length > 256)
+    assert names_a_secret(secret)  # asked twice: once cached or not, the same answer
 
 
 def test_a_short_name_is_still_cached() -> None:
@@ -66,7 +68,7 @@ def test_a_short_name_is_still_cached() -> None:
 NOT_SECRET = [
     "public_key", "publicKey", "PUBLIC-KEY", "publishable_key", "publishableKey", "site_key", "siteKey",
     "next_page_token", "nextPageToken", "prev_page_token", "prevPageToken", "previous_page_token",
-    "previousPageToken", "NEXT_PAGE_TOKEN", "user[site_key]", "page[next_page_token]",
+    "previousPageToken", "NEXT_PAGE_TOKEN", "user[site_key]",
 ]  # fmt: skip
 STILL_SECRET = [
     "private_key", "privateKey", "secret_key", "api_key", "public_api_key", "site_secret_key", "site_secret",
@@ -75,6 +77,8 @@ STILL_SECRET = [
     "PAGE_TOKEN", "user[page_token]", "next_token", "next_page_access_token", "next_secret_page_token",
     "next_access_token", "previous_refresh_token", "prev_page_pass", "next_page_secret", "fb_page_token",
     "user_page_token", "userPageToken",
+    # A cursor is a whole name: in brackets it is read as any other.
+    "page[next_page_token]",
 ]  # fmt: skip
 
 

@@ -17,7 +17,8 @@ from typing import Any
 import pytest
 from playwright.async_api import Error as PlaywrightError
 
-from app.browser.element_scripts import FIELD_HOLD_READ_SCRIPT, FIELD_HOLD_TAKE_SCRIPT
+from app.browser.element_ids import FocusedField
+from app.browser.element_world import PageWorld
 from app.browser.services import actions
 from app.browser.services.actions import BrowserActionService, _TypedField
 
@@ -59,26 +60,22 @@ async def test_a_key_of_the_clear_raises_a_cancel_that_lands_as_it_is_acknowledg
 
 async def test_a_take_raises_a_cancel_that_lands_as_its_read_is_answered() -> None:
     # By selector the take's read was bounded by wait_for, and a take that caught the read's answer for a cancel
-    # went on to the text.
+    # went on to the text. The take is now a read in the element ids' world, whose own bound is asyncio.wait_for's:
+    # here through the real FocusedField and PageWorld, over a session whose world answers the read as it is cancelled.
     async def take(call: Awaitable[Any]) -> None:
-        async def evaluate(script: str) -> Any:
-            assert script == FIELD_HOLD_READ_SCRIPT, script
-            return await call
+        async def send(method: str, _params: dict[str, Any] | None = None) -> dict[str, Any]:
+            if method == "Page.createIsolatedWorld":
+                return {"executionContextId": 7}
+            assert method == "Runtime.callFunctionOn", method
+            return {"result": {"type": "object", "value": await call}}
 
-        hold = SimpleNamespace(evaluate=evaluate, dispose=lambda: asyncio.sleep(0))
+        world = PageWorld(SimpleNamespace(action_timeout_ms=15_000))
+        world._cdp, world._frame_id = SimpleNamespace(send=send), "frame-1"
+        await _TypedField(None, None, focused=FocusedField(world, object())).take()
 
-        async def evaluate_handle(script: str) -> Any:
-            assert script == FIELD_HOLD_TAKE_SCRIPT, script
-            return hold
-
-        element = SimpleNamespace(evaluate_handle=evaluate_handle, dispose=lambda: asyncio.sleep(0))
-
-        async def element_handle(**_given: Any) -> Any:
-            return element
-
-        await _TypedField(None, SimpleNamespace(element_handle=element_handle)).take()
-
-    await _cancelled_as_it_answers(take, {"type": "text", "name": "note"})
+    plain = {"type": "text", "name": "note", "id": "", "placeholder": "", "aria-label": "", "autocomplete": ""}
+    kind = {"tag": "INPUT", "input_type": "text", "editing_host": False, "read_write": True}
+    await _cancelled_as_it_answers(take, {"attributes": plain, "kind": kind})
 
 
 async def test_a_call_that_fails_as_its_caller_is_cancelled_leaves_nothing_for_asyncio_to_report() -> None:

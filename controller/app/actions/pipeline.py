@@ -544,7 +544,8 @@ class BrowserActionPipeline:
     def _receipt_outcome(context: ActionRunContext, witness_state: ActionWitnessState) -> Any:
         """The policy outcome a receipt is written with: that of the action as it ran, the policy asked again of the
         target the run left. A type's text is withheld (text_redacted: BrowserActionService.withhold_text_preview)
-        from before the run until a read of its field says it is not secret: withheld, it is sensitive input and
+        from before the run until every read of the node its keys went to passes the preview rule (an ordinary text
+        field that reads not secret: actions.preview_withheld_by): withheld, it is sensitive input and
         restricts the receipt as the caller's sensitive flag does; given back, it does not, though _prepare saw it
         withheld. What the run was decided by (_prepare's outcome) stays."""
         manager = context.manager

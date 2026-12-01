@@ -128,6 +128,19 @@ class CDPPassthroughTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result["attributes"], {"type": "Password", "id": "pw", "value": ""})
 
+    async def test_the_element_read_blanks_the_value_of_a_field_the_name_rule_reads_as_secret(self) -> None:
+        # The same read of a text field named as a secret by another attribute than its type.
+        for name, value in (("name", "cvv"), ("aria-label", "PIN")):
+            with self.subTest(name=name):
+                responses = dict(self._READ_RESPONSES)
+                attributes = ["type", "text", name, value, "id", "f", "value", "sentinel-code"]
+                responses["DOM.getAttributes"] = {"attributes": attributes}
+                responses["Runtime.evaluate"] = [{"result": {"value": []}}, {"result": {"value": {}}}]
+
+                result = await CDPPassthrough(_FakeCDPSession(responses)).get_element_intelligence("#f")
+
+                self.assertEqual(result["attributes"], {"type": "text", name: value, "id": "f", "value": ""})
+
     async def test_page_controlled_attributes_and_listener_names_are_capped(self) -> None:
         huge = "x" * 1_000_000
         pairs = ["data-big", huge, "href", "https://e.example/" + huge, "srcset", huge, huge, "v"]

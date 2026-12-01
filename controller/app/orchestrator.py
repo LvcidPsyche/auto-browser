@@ -9,9 +9,16 @@ from typing import Any
 import httpx
 from playwright.async_api import Error as PlaywrightError
 
-from .approvals import ApprovalRequiredError, given_back_notes, held_for_execution
+from .approvals import SENSITIVE_TEXT_PREFIX, ApprovalRequiredError, given_back_notes, held_for_execution
 from .browser_manager import BrowserManager
-from .models import AgentRunResult, AgentStepResult, ProviderName, ResumeCheckpoint, WorkflowProfile
+from .models import (
+    AgentRunResult,
+    AgentStepResult,
+    BrowserActionDecision,
+    ProviderName,
+    ResumeCheckpoint,
+    WorkflowProfile,
+)
 from .provider_registry import ProviderRegistry
 from .providers.base import ProviderAPIError, ProviderDecision
 from .utils import error_lines_for_log, error_text, error_text_for_log
@@ -40,6 +47,55 @@ def _provider_failure_status(exc: Exception) -> int | None:
         status = exc.response.status_code
         return PROVIDER_RETRYABLE_STATUS if status == 429 or status >= 500 else PROVIDER_REFUSED_STATUS
     return None
+
+
+_REDACTED = "[REDACTED]"
+
+
+def _execution_hides_step_text(decision: BrowserActionDecision, execution: dict[str, Any] | None) -> bool:
+    if not isinstance(execution, dict):
+        return False
+    if execution.get("text_redacted") is True:
+        return True
+    target = execution.get("target")
+    if isinstance(target, dict) and target.get("text_redacted") is True:
+        return True
+    approval = execution.get("approval")
+    if decision.action == "type" and isinstance(approval, dict):
+        field_read = approval.get("field_read")
+        if field_read in ("secret", "unread"):
+            return True
+        action = approval.get("action")
+        if isinstance(action, dict):
+            stored_text = action.get("text")
+            if isinstance(stored_text, str) and stored_text.startswith(SENSITIVE_TEXT_PREFIX):
+                return True
+    return False
+
+
+def _redacted_step_output(
+    decision: BrowserActionDecision,
+    execution: dict[str, Any] | None,
+    raw_text: str | None,
+    *,
+    force_redact: bool = False,
+) -> tuple[dict[str, Any], str | None]:
+    """Redact typed secret text in `decision` (and any verbatim echo in `decision["reason"]`) and drop `raw_text`
+    before building `AgentStepResult`.
+
+    Triggered consistently with approval storage (3-2): whenever `force_redact` is True (e.g., autonomous retry
+    of a secret/unread approval), `decision.sensitive` is True, the execution redacted the typed text, or a `type`
+    approval read the field as non-plain (`secret`/`unread`).
+    """
+    decision_dict = decision.model_dump()
+    if force_redact or decision.sensitive or _execution_hides_step_text(decision, execution):
+        secret_text = decision_dict.get("text")
+        if isinstance(secret_text, str) and secret_text:
+            decision_dict["text"] = _REDACTED
+            if len(secret_text) >= 4 and isinstance(decision_dict.get("reason"), str):
+                decision_dict["reason"] = decision_dict["reason"].replace(secret_text, _REDACTED)
+        return decision_dict, None
+    return decision_dict, raw_text
 
 
 class BrowserOrchestrator:
@@ -135,8 +191,17 @@ class BrowserOrchestrator:
                     exc.approval.id,
                     session_id,
                 )
-                result = await execute(approval_id=exc.approval.id)
+                approval_was_secret = provider_decision.decision.action == "type" and (
+                    exc.approval.field_read != "plain"
+                    or bool(exc.approval.action.text and exc.approval.action.text.startswith(SENSITIVE_TEXT_PREFIX))
+                )
+                result = await execute(approval_id=exc.approval.id, force_redact=approval_was_secret)
         except ApprovalRequiredError as exc:
+            decision_dict, raw_text = _redacted_step_output(
+                provider_decision.decision,
+                exc.payload,
+                provider_decision.raw_text,
+            )
             result = AgentStepResult(
                 provider=provider_name,
                 model=model_name,
@@ -144,10 +209,10 @@ class BrowserOrchestrator:
                 workflow_profile=workflow_profile,
                 status="approval_required",
                 observation=observation,
-                decision=provider_decision.decision.model_dump(),
+                decision=decision_dict,
                 execution=exc.payload,
                 usage=provider_decision.usage,
-                raw_text=provider_decision.raw_text,
+                raw_text=raw_text,
                 error=None,
                 error_code=None,
             )
@@ -294,6 +359,7 @@ class BrowserOrchestrator:
         provider_decision: ProviderDecision,
         approval_id: str | None,
         workflow_profile: WorkflowProfile,
+        force_redact: bool = False,
     ) -> AgentStepResult:
         decision = provider_decision.decision
         execution: dict[str, Any] | None = None
@@ -341,6 +407,9 @@ class BrowserOrchestrator:
         else:  # pragma: no cover - guarded by schema
             raise ValueError(f"Unsupported action: {decision.action}")
 
+        decision_dict, raw_text = _redacted_step_output(
+            decision, execution, provider_decision.raw_text, force_redact=force_redact
+        )
         return AgentStepResult(
             provider=provider_decision.provider,
             model=provider_decision.model,
@@ -348,10 +417,10 @@ class BrowserOrchestrator:
             workflow_profile=workflow_profile,
             status=status,  # type: ignore[arg-type]
             observation=observation,
-            decision=decision.model_dump(),
+            decision=decision_dict,
             execution=execution,
             usage=provider_decision.usage,
-            raw_text=provider_decision.raw_text,
+            raw_text=raw_text,
             error=None,
             error_code=None,
         )

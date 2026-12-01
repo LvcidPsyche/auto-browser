@@ -13,7 +13,13 @@ from app.browser.services.actions import BrowserActionService
 from app.browser_manager import BrowserManager
 from app.pii_scrub import PiiScrubber
 from tests.test_actions_verification import PAGE, URL, _session
-from tests.test_browser_manager_actions import FakeContext, FakeLocator, FakePage, _settings
+from tests.test_browser_manager_actions import (
+    FakeContext,
+    FakeLocator,
+    FakePage,
+    _settings,
+    hold_by_selector_on_fake_pages,
+)
 
 PREVIEW_CHARS = 80
 SSN = "123-45-6789"
@@ -66,6 +72,7 @@ def _typing_manager(tmp_path: Path, field: FakeLocator) -> tuple[BrowserManager,
     manager._check_bot_challenge = AsyncMock(return_value=None)
     manager._light_snapshot = AsyncMock(return_value={**PAGE, "tab_count": 1})
     manager._observation_payload = AsyncMock(return_value=PAGE)
+    hold_by_selector_on_fake_pages(manager)
     page = FakePage(URL)
     page.locators["#pw"] = field
     manager.sessions["s1"] = _session(tmp_path, page, FakeContext(page))
@@ -102,11 +109,12 @@ async def test_a_field_whose_attributes_could_not_be_read_keeps_no_preview(tmp_p
     # Attributes that could not be read were taken to say "not secret": a password field that came in after the read
     # had timed out (ACTION_TIMEOUT_MS) and before the scroll had took the text, and its first 80 characters were
     # kept in the result, actions.jsonl, the audit log and the receipt. What is read now is the node the type holds
-    # as the text begins (_TypedField), and a hold that cannot be taken says as little of it. With no clear first:
-    # a type that clears its field finds it before the clear, and is refused where it is not found then.
-    field = FakeLocator("#pw", attributes={"type": "password"})
-    field.element_handle = AsyncMock(side_effect=PlaywrightTimeoutError("Timeout 1000ms exceeded."))
+    # as the text begins (_TypedField), and a hold that cannot be taken says as little of it: here a plain field,
+    # whose hold the element ids' world does not answer for. With no clear first: a type that clears its field finds
+    # it before the clear, and is refused where it is not found then.
+    field = FakeLocator("#pw", attributes={"type": "text"})
     manager, page = _typing_manager(tmp_path, field)
+    page.focused_field.hold_field = AsyncMock(side_effect=PlaywrightTimeoutError("Timeout 1000ms exceeded."))
 
     with patch("asyncio.sleep", new=AsyncMock()):
         result = await manager.type("s1", selector="#pw", text="hunter2-secret", clear_first=False)

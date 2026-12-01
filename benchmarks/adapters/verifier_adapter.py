@@ -71,6 +71,13 @@ def _action_sequence(run: dict[str, Any]) -> list[dict[str, Any]]:
     return sequence
 
 
+def _auth_profile_name(final: dict[str, Any]) -> Any:
+    auth_state = final.get("auth_state")
+    if isinstance(auth_state, dict) and auth_state.get("profile_name") is not None:
+        return auth_state.get("profile_name")
+    return final.get("auth_profile")
+
+
 def to_mind2web_result(run: dict[str, Any]) -> dict[str, Any]:
     final = _final_session(run)
     return {
@@ -78,7 +85,7 @@ def to_mind2web_result(run: dict[str, Any]) -> dict[str, Any]:
         "scored": False,
         "provider": run.get("provider"),
         "workflow_profile": run.get("workflow_profile"),
-        "auth_profile": final.get("auth_profile"),
+        "auth_profile": _auth_profile_name(final),
         "final_url": _final_url(run),
         "action_sequence": _action_sequence(run),
         # Produced by the external verifier; pending until the lane is pinned.

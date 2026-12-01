@@ -30,7 +30,7 @@ from .drift import SkillDriftMonitor
 from .induce import SkillCandidate, SkillInducer, skill_id_for
 from .register import CANDIDATE_FILES, SkillStagingRegistry
 from .trace import TraceEnvelope, TraceIntegrityError, TraceRecorder
-from .verifier.base import VerificationResult, VerifierAdapter
+from .verifier.base import VerificationResult, VerifierAdapter, verdict_on
 from .verifier.programmatic import ProgrammaticVerifier
 
 logger = logging.getLogger(__name__)
@@ -632,10 +632,15 @@ class HarnessService:
                 )
                 latest_trace = trace
                 trace.write_json(trace_path)
-                verification = await asyncio.wait_for(
-                    self.verifier.verify(contract, trace),
-                    timeout=_remaining_seconds(deadline),
-                )
+                if trace.read_cut:
+                    verification = verdict_on(trace, VerificationResult(passed=None, confidence=0.0, notes=""))
+                else:
+                    verification = verdict_on(
+                        trace,
+                        await asyncio.wait_for(
+                            self.verifier.verify(contract, trace), timeout=_remaining_seconds(deadline)
+                        ),
+                    )
             except Exception as exc:
                 self._stop_on_error(
                     record,

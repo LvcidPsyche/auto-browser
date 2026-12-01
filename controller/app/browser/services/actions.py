@@ -35,6 +35,7 @@ from ...models import (
     BrowserActionDecision,
     totp_host_allowed,
 )
+from ...pii_secret_fields import field_reads_secret
 from ...utils import error_text, error_text_for_log, spawn_background_task
 from ...webhooks import dispatch_approval_event
 from ...witness import WitnessApproval
@@ -59,9 +60,6 @@ from ..element_scripts import (
     ELEMENT_FOCUS_PLACE_SCRIPT,
     ELEMENT_HAS_FOCUS_SCRIPT,
     FIELD_ATTRIBUTES_SCRIPT,
-    FIELD_HOLD_READ_SCRIPT,
-    FIELD_HOLD_RELEASE_SCRIPT,
-    FIELD_HOLD_TAKE_SCRIPT,
     NAMED_FIELDS_SCRIPT,
 )
 from ..element_world import READ
@@ -482,13 +480,29 @@ _NOT_A_ONE_TIME_CODE = re.compile(
     r"phone|\btel\b|currency|locale|lang|product|sku|order|track|captcha|cvv|cvc|csc|card|cc-",
     re.IGNORECASE,
 )
-# What a type's target says of its text where the text is shown (text_target_payload), and is withheld until the
-# field is known not to be secret (withhold_text_preview, give_back_text_preview).
+# What a type's target says of its text where the text is shown (text_target_payload), and is withheld until every read
+# of the node its keys went to has passed the preview rule (withhold_text_preview, give_back_text_preview).
 _TEXT_PREVIEW_KEYS = ("text_preview", "text_truncated")
-# How long a type's hold on the node its text goes to waits (_TypedField): by selector for the whole take (the field
-# found, which had focus a moment before, the hold made on it and its first read; a type that clears its field first
-# finds it earlier, under a bound of its own, and the take's two other calls share this one), and from then on for the
-# page's answer to each read and give-back. No read waits for a field once the text is in: a hold on a node the page took
+# What a type's target says of a text it withholds (text_redacted_reason), and why: the caller marked it sensitive, or a
+# read of the node its keys went to said it reads as secret, is no ordinary text field, or could not be read. A type
+# keeps the strongest reason its reads gave (_stronger), in this order from the weakest.
+_REASON_KEY = "text_redacted_reason"
+SENSITIVE = "sensitive"
+SECRET_FIELD = "secret_field"  # noqa: S105 - a reason's name, no secret
+NOT_A_TEXT_FIELD = "not_a_text_field"
+NOT_READ = "not_read"
+_WITHHELD_FROM_THE_WEAKEST = (None, NOT_READ, NOT_A_TEXT_FIELD, SECRET_FIELD, SENSITIVE)
+# The input types, as the browser resolves them, whose keys go in as text: text and its kinds, and the typed date and
+# time kinds. Any other (a checkbox, a color, a range, a file, a button) takes keys that are no text.
+TEXT_INPUT_TYPES = frozenset(
+    {"text", "search", "email", "url", "tel", "number", "date", "time", "month", "week", "datetime-local"}
+)
+# Form controls that take keys that are no text whether or not they read editable: a select's type-ahead, a button.
+_NOT_TEXT_CONTROLS = ("SELECT", "BUTTON")
+# How long a type's hold on the node its text goes to waits (_TypedField): by selector for its take (the hold made in
+# the element ids' world and its first read; a type that clears its field first finds the selector's element for its
+# checks through the clear, under a bound of its own), and from then on for the page's answer to each read and
+# give-back. No read waits for a field once the text is in: a hold on a node the page took
 # away (the text's Enter submitted its form) fails at once, where a read by selector waited this long for each
 # attribute of a field that was gone.
 # And how long the read of a type's field for its approval takes at most, before the approval is asked for
@@ -547,9 +561,48 @@ def _tab_count(snapshot: dict[str, Any]) -> int | None:
 
 
 def _reads_not_secret(attributes: Mapping[str, Any] | None) -> bool:
-    """Whether a read through a type's hold says its node is not secret; None is no read (no node held, one that
-    did not keep focus, or one whose page changed one of the attributes read since the take)."""
-    return attributes is not None and not BrowserActionService.is_sensitive_field(attributes)
+    """Whether the attributes a type's hold read of its node say it is not secret; None is no read."""
+    return attributes is not None and not field_reads_secret(attributes)
+
+
+def preview_withheld_by(answer: Any, closed_root: bool | None = None) -> str | None:
+    """Why one read of the node a type's keys went to withholds the type's preview, or None where it lets it through:
+    the one rule every preview passes. An allow-list. ``answer`` is a read through the type's hold
+    (element_scripts._FIELD_READ_JS: the node's attributes and its kind); it lets the preview through only for a node
+    whose attributes read not secret (field_reads_secret, on them alone) and that is a read-write input of a type that
+    takes text (TEXT_INPUT_TYPES), a read-write textarea, or a contenteditable editing host, no select or button, on
+    which the closed-root read (``closed_root``: element_world.PageWorld.closed_shadow_root) found no closed shadow
+    root. Withheld: by SECRET_FIELD where the attributes read secret, whatever the kind; by NOT_A_TEXT_FIELD for any
+    other node, a read with no kind, and an editing host with a closed root, which shows the page nothing past it (a
+    field in it can take the keys); and by NOT_READ for no read, and an editing host whose root was not read."""
+    if not isinstance(answer, Mapping) or not isinstance(answer.get("attributes"), Mapping):
+        return NOT_READ
+    if not _reads_not_secret(answer["attributes"]):
+        return SECRET_FIELD
+    kind = answer.get("kind")
+    if not isinstance(kind, Mapping):
+        return NOT_A_TEXT_FIELD
+    tag = kind.get("tag")
+    if tag in ("INPUT", "TEXTAREA"):
+        # A form control by what it is alone, before editability: every input inside an editor is editable.
+        input_type = kind.get("input_type")
+        takes_text = tag == "TEXTAREA" or (isinstance(input_type, str) and input_type in TEXT_INPUT_TYPES)
+        return None if takes_text and kind.get("read_write") is True else NOT_A_TEXT_FIELD
+    if tag in _NOT_TEXT_CONTROLS or kind.get("editing_host") is not True:
+        return NOT_A_TEXT_FIELD
+    if closed_root is None:
+        return NOT_READ
+    return NOT_A_TEXT_FIELD if closed_root else None
+
+
+def _decided_by_the_closed_root(answer: Any) -> bool:
+    """Whether the closed-root read alone decides ``answer``: an editing host that nothing else withholds."""
+    return preview_withheld_by(answer, False) != preview_withheld_by(answer, True)
+
+
+def _stronger(first: str | None, second: str | None) -> str | None:
+    """The stronger of two reads' reasons, None (a read that let the preview through) the weakest."""
+    return max(first, second, key=_WITHHELD_FROM_THE_WEAKEST.index)
 
 
 async def _is_enabled(locator: Any, budget: _Budget) -> bool:
@@ -725,64 +778,75 @@ async def _ended_and_disposed(handle: Any, script: str) -> None:
     await _each_on_its_own([end, dispose])
 
 
-async def _hold_released_soon(hold: Any) -> None:
-    """Give back a hold nothing reads any more: its release script takes its listeners and observer off the node."""
-    await _ended_and_disposed(hold, FIELD_HOLD_RELEASE_SCRIPT)
-
-
 class _TypedField:
     """A type's hold on the node its text goes to, taken as the type's clear begins (just before the first keystroke,
-    for a type that does not clear) and given back once the text is in: the innermost focused element in the field
-    the type names (element_scripts._HELD_FIELD_JS).
+    for a type that does not clear) and given back once the text is in: in the element ids' world, under a nonce, on
+    the innermost focused element in the field the type names by element_id, and by selector on the node keys go to
+    (element_ids.FocusedField; element_scripts._HELD_FIELD_JS). By selector the hold was read in the page's own world,
+    where a page answers for what the prototypes it replaced read: one whose document.activeElement answered a plain
+    field held that field, while the field's focus handler had sent the keys on to a password field.
 
-    ``not_secret`` says whether the text's preview may be shown: the node read as not secret through the hold when it
-    was taken, once the type's clear was done (read_after_the_clear) and as it was given back, and kept focus, and
-    every attribute it is read by, in between. Read by the type's selector or element_id instead, the field was
-    found anew each time: a key of the text that sent focus on to a password field left the rest of the text there
-    unread, and by selector a field turned secret and then replaced read as its replacement.
+    ``withheld_by`` says why the text's preview is withheld (preview_withheld_by's reason), or None where it may be
+    shown: every read of the node through the hold passed the preview rule, when it was taken, once the type's clear
+    was done (read_after_the_clear) and as it was given back, and the node kept focus, every attribute it is read by
+    and its contenteditable, in between. It keeps the strongest reason any read gave, and NOT_READ until the take. The
+    reads before the release's are judged as for a node with no closed shadow root: where that alone decides a read
+    (an editing host), ``closed_root`` is asked once, by the hold's nonce, just before the release's read, while the
+    hold's listeners are still on. A shadow root cannot be taken off a node and the hold keeps its node, so that read
+    sees any root an earlier read could have. A field made with none withholds an editing host as not read. Read by
+    the type's selector or element_id instead, the field was found anew each time: a key of the text that sent focus
+    on to a password field left the rest of the text there unread, and by selector a field turned secret and then
+    replaced read as its replacement.
 
-    By element_id the hold is the element ids' world's, under a nonce, and a take that fails raises, as the element's
-    other steps do. By selector it is a handle of the page's, made on the handle of the element the selector finds
-    and then read: three calls of the type's own, within FIELD_RECHECK_TIMEOUT_MS together, and a handle that arrives
-    once its call was given up on (the bound passed, the type was cancelled) is given back as it arrives
-    (_arrives_by). In one Locator.evaluate_handle the timeout bounded only the wait for the element, and the hold was
-    the type's only once Playwright had disposed of the element's handle, with no bound either: a page that did not
-    answer held the type, and a type cancelled then had made a hold it could not give back. A hold that cannot be
-    taken or read says secret, the text typed all the same, as when the field's attributes could not be read. On
-    either path every call after the take answers within FIELD_RECHECK_TIMEOUT_MS or counts as failed.
+    By element_id a take that fails raises, as the element's other steps do. By selector the take, and on either path
+    every call after it, is a read that answers within FIELD_RECHECK_TIMEOUT_MS or counts as failed; by selector a hold
+    that cannot be taken or read says not read, the text typed all the same.
 
-    A type by selector that clears its field first finds the selector's element earlier, as soon as it has focus
-    (find, within a bound of its own; the take's two other calls then share the take's): its checks that focus is
-    there before the clear and stays there through it (require_focus) are asked of that element, and the hold is made
-    on it between the first check and the clear's first key. A locator
-    finds its element anew at each call, which is not the same check: by then the page can have made the selector
-    match another node (a select-all handler that hands the field's id on).
+    A type by selector that clears its field first finds the selector's element (find, within a bound of its own): its
+    checks that focus is there before the clear and stays there through it (require_focus) are asked of that element,
+    in the page's own world. A locator finds its element anew at each call, which is not the same check: by then the
+    page can have made the selector match another node (a select-all handler that hands the field's id on).
     """
 
-    def __init__(self, element: Any, locator: Any) -> None:
+    def __init__(
+        self,
+        element: Any,
+        locator: Any,
+        *,
+        focused: Any = None,
+        closed_root: Callable[[str], Awaitable[bool | None]] | None = None,
+    ) -> None:
         self._element = element
         self._locator = locator
-        # By element_id: what the world keeps the hold under, once it is taken.
+        # What keeps the hold in the element ids' world: the element (by element_id), or the page's node keys go to.
+        self._holder = element if element is not None else focused
+        self._closed_root = closed_root
+        # What the world keeps the hold under, once it is taken.
         self._nonce: str | None = None
-        # By selector: the handle of the element the selector found, and the hold made on it.
+        # By selector: the element the selector found, which the checks through the clear are asked of.
         self._found: Any = None
-        self._handle: Any = None
         # By selector: whether focus in a frame inside the element found counts as focus in it, as it does only
         # where focus was in one at the first check. None until a first check found focus in the element.
         self._frames_count: bool | None = None
-        self.not_secret = False
+        # The last read before the release's: whether the closed-root read decides it.
+        self._last: Any = None
+        self.withheld_by: str | None = NOT_READ
+
+    def _judged(self, answer: Any) -> str | None:
+        """The rule's reason for a read before the release's, as for a node with no closed shadow root: whether the node
+        has one is read before the release's read."""
+        self._last = answer
+        return preview_withheld_by(answer, closed_root=False)
 
     async def find(self) -> None:
         """By selector, find the element the selector names now, which the type has just focused. One that is not
         found within FIELD_RECHECK_TIMEOUT_MS leaves none: the check that follows then refuses the type."""
         if self._element is not None:
             return
+        ends = asyncio.get_running_loop().time() + FIELD_RECHECK_TIMEOUT_MS / 1000
         with contextlib.suppress(Exception):
-            await self._find(asyncio.get_running_loop().time() + FIELD_RECHECK_TIMEOUT_MS / 1000)
-
-    async def _find(self, ends: float) -> None:
-        finding = self._locator.element_handle(timeout=FIELD_RECHECK_TIMEOUT_MS)
-        self._found = await _arrives_by(finding, ends, _disposed_soon)
+            finding = self._locator.element_handle(timeout=FIELD_RECHECK_TIMEOUT_MS)
+            self._found = await _arrives_by(finding, ends, _disposed_soon)
 
     async def require_focus(self, during: str) -> None:
         """By selector, refuse the type unless keyboard focus is still in the element found (find), as
@@ -812,72 +876,69 @@ class _TypedField:
         return place == "in" or (place == "framed" and self._frames_count is True)
 
     async def take(self) -> None:
+        self._nonce = secrets.token_hex(16)
         if self._element is not None:
-            self._nonce = secrets.token_hex(16)
-            self.not_secret = _reads_not_secret(await self._element.hold_field(self._nonce))
+            self.withheld_by = self._judged(await self._element.hold_field(self._nonce))
             return
-        ends = asyncio.get_running_loop().time() + FIELD_RECHECK_TIMEOUT_MS / 1000
-        try:
-            if self._found is None:
-                await self._find(ends)
-            holding = self._found.evaluate_handle(FIELD_HOLD_TAKE_SCRIPT)
-            self._handle = await _arrives_by(holding, ends, _hold_released_soon)
-            read = self._handle.evaluate(FIELD_HOLD_READ_SCRIPT)
-            self.not_secret = _reads_not_secret(await _within(read, _left_until(ends)))
-        except Exception:
-            self.not_secret = False
+        await self._read_the_hold()
 
     async def read_after_the_clear(self) -> None:
-        """Read the held node once more, as the clear is done and before the text: plain only where this read is too.
-        Read at the take and at the release alone, a field plain at both and a password field between them (made one
-        as it was emptied, and plain again as the last key of the text went in) kept the preview of a text typed into
-        a password field. A read that fails or does not answer says secret."""
-        # not_secret is true only after a take that read plain, so there is a hold to read.
-        if not self.not_secret:
-            return
-        try:
-            if self._element is not None:
-                # A take under the nonce it was taken with reads the hold that take made (ELEMENT_FIELD_HOLD_SCRIPT),
-                # bounded as a read: as a take, by the world's timeout, and its session reset past it.
-                attributes = await self._element.hold_field(self._nonce, within_ms=FIELD_RECHECK_TIMEOUT_MS)
-            else:
-                attributes = await _answered_soon(self._handle.evaluate(FIELD_HOLD_READ_SCRIPT))
-            self.not_secret = _reads_not_secret(attributes)
-        except Exception:
-            self.not_secret = False
+        """Read the held node once more, as the clear is done and before the text: shown only where this read passes
+        too. Read at the take and at the release alone, a field plain at both and a password field between them (made
+        one as it was emptied, and plain again as the last key of the text went in) kept the preview of a text typed
+        into a password field. A read that fails or does not answer says not read."""
+        # withheld_by is None only after a take whose read passed, so there is a hold to read.
+        if self.withheld_by is None:
+            await self._read_the_hold()
+
+    async def _read_the_hold(self) -> None:
+        # A take under the nonce it was taken with reads the hold that take made (ELEMENT_FIELD_HOLD_SCRIPT), bounded
+        # as a read: by element_id, bounded as a take, it waited the world's timeout and reset its session past it.
+        # Asked through _answered_soon as well, so a cancel that lands as the read answers is raised on Python 3.11,
+        # whose asyncio.wait_for (the world's own bound) answered it (call_bounds.within).
+        answer = None
+        with contextlib.suppress(Exception):
+            answer = await _answered_soon(self._holder.hold_field(self._nonce, within_ms=FIELD_RECHECK_TIMEOUT_MS))
+        self.withheld_by = self._judged(answer)
 
     async def release(self) -> None:
         """Read the node once more and give the hold back, whatever ended the type: each step on its own, and a
-        cancellation raised once all have run (_each_on_its_own). The read, which gives the page's side back in the
-        same call, says secret when it fails or does not answer; by selector, a handle's disposal that fails or does
-        not answer leaves the read's answer as it was.
+        cancellation raised once all have run (_each_on_its_own). The read, which gives the world's hold back in the
+        same call, says not read when it fails or does not answer. Where the reads so far passed an editing host, the
+        closed-root read is asked just before it. By selector the element found for the checks through the clear is
+        given back too.
 
-        What the controller holds is given back whatever the page does: by selector both handles are disposed of.
-        The page's side goes with the release script, which takes the hold's listeners and its observer off the
-        node and, by element_id, the hold out of the world's fieldHolds. Where that script never runs (a page that
-        does not answer it), the node keeps the listeners and the observer, and the world its entry, until the
-        document goes. Nothing reads such a hold: each type takes its own, by its own handle or under its own nonce.
-        A type refused before its clear took no hold: by selector the element it found is given back, and by
-        element_id nothing was taken. One refused during its clear gives back the hold it took.
+        The release script takes the hold's listeners and its observer off the node, and the hold out of the world's
+        fieldHolds. Where that script never runs (a page that does not answer it), the node keeps the listeners and
+        the observer, and the world its entry, until the document goes. Nothing reads such a hold: each type takes its
+        own, under its own nonce. A type refused before its clear took no hold: by selector the element it found is
+        given back, and by element_id nothing was taken. One refused during its clear gives back the hold it took.
         """
-        still_not_secret = False
+        withheld_by: str | None = NOT_READ
+        closed: bool | None = None
+
+        async def read_the_closed_root() -> None:
+            nonlocal closed
+            closed = await _answered_soon(self._closed_root(self._nonce))
 
         async def read_again() -> None:
-            nonlocal still_not_secret
-            if self._element is not None:
-                attributes = await self._element.release_field(self._nonce, within_ms=FIELD_RECHECK_TIMEOUT_MS)
-            else:
-                attributes = await _answered_soon(self._handle.evaluate(FIELD_HOLD_RELEASE_SCRIPT))
-            still_not_secret = _reads_not_secret(attributes)
+            nonlocal withheld_by
+            answer = await _answered_soon(self._holder.release_field(self._nonce, within_ms=FIELD_RECHECK_TIMEOUT_MS))
+            withheld_by = preview_withheld_by(answer, closed)
 
         steps: list[Any] = []
-        if self._nonce is not None or self._handle is not None:
+        if self._nonce is not None:
+            # A step of its own, so a cancellation in it skips no release script.
+            if self._closed_root is not None and self.withheld_by is None and _decided_by_the_closed_root(self._last):
+                steps.append(read_the_closed_root)
             steps.append(read_again)
-        for handle in (self._handle, self._found):
-            if handle is not None:
-                steps.append(lambda handle=handle: _disposed_soon(handle))
-        await _each_on_its_own(steps)
-        self.not_secret = self.not_secret and still_not_secret
+        if self._found is not None:
+            steps.append(lambda: _disposed_soon(self._found))
+        try:
+            await _each_on_its_own(steps)
+        finally:
+            # A release a cancellation ended says why too: not read, where the read it ended did not answer.
+            self.withheld_by = _stronger(self.withheld_by, withheld_by)
 
 
 class BrowserActionService:
@@ -1030,9 +1091,9 @@ class BrowserActionService:
             scrubber=self.manager.pii_scrubber,
         )
         preview = {key: payload[key] for key in _TEXT_PREVIEW_KEYS if key in payload}
-        # Withheld until a read of the field's attributes has said it is not secret, from before the pipeline: a type
-        # it refuses before the operation runs (a policy block, a page ALLOWED_HOSTS refuses) reads no field, and
-        # withheld only as the operation began, its blocked record kept the preview under a standard receipt.
+        # Withheld until every read of the node the keys go to has passed the preview rule, from before the pipeline:
+        # a type it refuses before the operation runs (a policy block, a page ALLOWED_HOSTS refuses) reads no field,
+        # and withheld only as the operation began, its blocked record kept the preview under a standard receipt.
         self.withhold_text_preview(payload)
 
         async def operation() -> None:
@@ -1044,7 +1105,14 @@ class BrowserActionService:
                 locator = session.page.locator(target["selector"]).first
                 await locator.scroll_into_view_if_needed()
                 await self.focus_verified(session, locator, action="type")
-            field = _TypedField(element, locator)
+
+            def closed_root(nonce: str) -> Awaitable[bool | None]:
+                return self.manager.element_ids.closed_shadow_root(
+                    session.page, nonce, within_ms=FIELD_RECHECK_TIMEOUT_MS
+                )
+
+            focused = self.manager.element_ids.focused_field(session.page)
+            field = _TypedField(element, locator, focused=focused, closed_root=closed_root)
 
             async def require_focus(during: str) -> None:
                 # By element_id as the element's other steps ask it. By selector the element the selector named as
@@ -1084,8 +1152,14 @@ class BrowserActionService:
                     await field.read_after_the_clear()
                 await self.type_text_human_like(session.page, text)
             finally:
-                await field.release()
-            if field.not_secret:
+                try:
+                    await field.release()
+                finally:
+                    if field.withheld_by is not None:
+                        # Every record of the type says why, a type that failed's or was cancelled's too: one cancelled
+                        # in its release kept the reason the take had read.
+                        self.withhold_text_preview(payload, field.withheld_by)
+            if field.withheld_by is None:
                 self.give_back_text_preview(payload, preview)
             await self.manager._settle(session.page)
 
@@ -1585,7 +1659,7 @@ class BrowserActionService:
         try:
             named = await _answered_soon(self._named_fields(session.page, decision))
             fields = named["fields"]
-            if any(self.is_sensitive_field(field) for field in [*fields, *named["idle"]]):
+            if any(field_reads_secret(field) for field in [*fields, *named["idle"]]):
                 return "secret"
             return "plain" if fields and not named["frame"] else "unread"
         except Exception:
@@ -1668,6 +1742,7 @@ class BrowserActionService:
         payload = {**target, "clear_first": clear_first}
         if sensitive:
             payload["text_redacted"] = True
+            payload[_REASON_KEY] = SENSITIVE
         else:
             # Scrubbed whole, then cut: a secret that straddles the limit would survive the other way round.
             preview = scrubber.text(text).text if scrubber is not None else text
@@ -1678,34 +1753,26 @@ class BrowserActionService:
         return payload
 
     @staticmethod
-    def withhold_text_preview(payload: dict[str, Any]) -> None:
-        """For a field not yet known not to be secret: its preview goes, and the mark that the preview was cut."""
+    def withhold_text_preview(payload: dict[str, Any], reason: str = NOT_READ) -> None:
+        """For a node not known to be an ordinary text field that reads not secret: its preview goes, and the mark
+        that the preview was cut, and the target says why (text_redacted_reason: ``reason``, NOT_READ until a read
+        says otherwise). A text the caller marked sensitive keeps that reason."""
         for key in _TEXT_PREVIEW_KEYS:
             payload.pop(key, None)
         payload["text_redacted"] = True
+        if payload.get(_REASON_KEY) != SENSITIVE:
+            payload[_REASON_KEY] = reason
 
     @staticmethod
     def give_back_text_preview(payload: dict[str, Any], preview: dict[str, Any]) -> None:
-        """For a field read and found not secret: the preview withheld until then comes back. A text the caller
-        marked sensitive has none to give back, and stays redacted."""
+        """For a node every read found an ordinary text field that reads not secret: the preview withheld until then
+        comes back, and the reason goes. A text the caller marked sensitive has none to give back, and stays
+        redacted."""
         if not preview:
             return
         payload.pop("text_redacted", None)
+        payload.pop(_REASON_KEY, None)
         payload.update(preview)
-
-    @staticmethod
-    def is_sensitive_field(attributes: Mapping[str, Any]) -> bool:
-        """Whether a field's own attributes (type, name, id, autocomplete, placeholder, label) say it is secret."""
-        input_type = (attributes.get("type") or "").strip().lower()
-        if input_type == "password":
-            return True
-
-        autocomplete = (attributes.get("autocomplete") or "").strip().lower()
-        if autocomplete in {"current-password", "new-password", "one-time-code"}:
-            return True
-
-        haystack = " ".join(str(value or "") for value in attributes.values()).lower()
-        return bool(re.search(r"password|passcode|otp|one[- ]time|verification|token|secret|2fa|mfa", haystack))
 
     async def locator_center(self, locator: Any, *, timeout_ms: float | None = None) -> tuple[float, float] | None:
         """The middle of the box of the element ``locator`` finds, or None. ``timeout_ms`` (a click's, from its

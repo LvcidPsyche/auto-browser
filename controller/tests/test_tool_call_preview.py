@@ -257,6 +257,35 @@ class PreviewRedactionTests(unittest.TestCase):
             "wss://h.example/x?a=1;token=<redacted>&b=2;sig=<redacted>",
         )
 
+    def test_a_fragments_items_are_read_as_the_querys_are(self) -> None:
+        # An OAuth implicit grant puts its tokens in the fragment, which was shown as written: its items are now read
+        # as the query's, a credential's value left out, an item without "=" too, and every other shown.
+        cases = {
+            "wss://h.example/p?x=1&token=Q#access_token=SECRETzz&id_token=S2": (
+                "wss://h.example/p?x=1&token=<redacted>#access_token=<redacted>&id_token=<redacted>"
+            ),
+            "https://h.example/cb#state=s1&pin=1234;lang=en": "https://h.example/cb#state=s1&pin=<redacted>;lang=en",
+            "https://h.example/cb#SECRETzz": "https://h.example/cb#<redacted>",
+            "https://h.example/cb#": "https://h.example/cb",
+        }
+        for url, shown in cases.items():
+            with self.subTest(url=url):
+                self.assertEqual(redacted_url(url), shown)
+
+    def test_a_url_in_a_fragments_item_or_a_return_urls_fragment_is_read_too(self) -> None:
+        cases = {
+            # A return URL in the fragment, and a return URL's own fragment.
+            "https://h.example/#next=https%3A%2F%2Fu%3ASECRET%40x.example%2F&page=2": (
+                "https://h.example/#next=https://<redacted>@x.example/&page=2"
+            ),
+            "https://h.example/?next=https%3A%2F%2Fx.example%2F%23access_token%3DSECRET&page=2": (
+                "https://h.example/?next=https://x.example/#access_token=<redacted>&page=2"
+            ),
+        }
+        for url, shown in cases.items():
+            with self.subTest(url=url):
+                self.assertEqual(redacted_url(url), shown)
+
     def test_a_name_is_decoded_until_it_reads_the_same(self) -> None:
         # Encoded twice, %2574oken is token: decoded once, it read %74oken, no credential.
         self.assertEqual(

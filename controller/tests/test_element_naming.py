@@ -32,8 +32,11 @@ NODE = shutil.which("node")
 # The prototypes the naming code takes its getters and methods from (DOM_JS), with no members of their own: through
 # them it reads each member off the fake element.
 FAKE_PROTOTYPES = (
-    "for (const name of ['EventTarget', 'Node', 'Element', 'HTMLElement', 'HTMLLabelElement', 'Document',"
-    " 'DocumentFragment', 'ShadowRoot', 'Text']) globalThis[name] = function () {};\n"
+    "for (const name of ['EventTarget', 'Node', 'Element', 'HTMLElement', 'HTMLLabelElement', 'HTMLInputElement',"
+    " 'HTMLIFrameElement', 'HTMLFrameElement', 'Document', 'DocumentFragment', 'ShadowRoot', 'Text'])"
+    " globalThis[name] = function () {};\n"
+    # A field's attributes and its role are read by Element.prototype's getAttributeNS, which here reads the fake's own.
+    "Element.prototype.getAttributeNS = function (namespace, name) { return this.getAttributeNS(namespace, name); };\n"
 )
 # Minimal stand-ins for DOM elements: just the members abName/abRole/abChecked read.
 _FAKE_DOM = r"""
@@ -51,6 +54,7 @@ function el(tag, { attrs = {}, text = '', value = '', labels = [], checked = fal
     isContentEditable: editable,
     labels,
     getAttribute: (name) => (name in attrs ? attrs[name] : null),
+    getAttributeNS: (namespace, name) => (namespace === null && name in attrs ? attrs[name] : null),
     hasAttribute: (name) => name in attrs,
     querySelector: (sel) => (sel === 'img[alt]' ? children.find((c) => c.getAttribute('alt') !== null) || null : null),
   };

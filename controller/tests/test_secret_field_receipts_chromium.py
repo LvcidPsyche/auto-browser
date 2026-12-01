@@ -23,11 +23,9 @@ import pytest
 from app.action_errors import BrowserActionError
 from app.approvals import ApprovalRequiredError
 from app.browser.element_scripts import (
+    ELEMENT_FIELD_HOLD_SCRIPT,
     ELEMENT_FIELD_RELEASE_SCRIPT,
     ELEMENT_HAS_FOCUS_SCRIPT,
-    FIELD_HOLD_READ_SCRIPT,
-    FIELD_HOLD_RELEASE_SCRIPT,
-    FIELD_HOLD_TAKE_SCRIPT,
 )
 from app.browser.element_world import READ
 from app.models import BrowserActionDecision
@@ -210,10 +208,12 @@ async def test_a_type_by_element_id_whose_field_left_the_page_records_no_preview
         assert receipt.evidence_mode == "restricted"
 
 
-async def _typed_into(env: Any, path: str, by: str, label: str, selector: str, text: str) -> tuple[Any, list[Any]]:
-    """Type ``text`` into the field ``selector`` names, or the element_id of the one observe labels ``label``; the
-    session, and every record of the type's target (its answer, actions.jsonl line, audit entry and receipt) with the
-    receipt last."""
+async def _typed_into(
+    env: Any, path: str, by: str, label: str, selector: str, text: str, **options: Any
+) -> tuple[Any, list[Any]]:
+    """Type ``text`` into the field ``selector`` names, or the element_id of the one observe labels ``label``, with
+    the type's other ``options`` (clear_first, sensitive); the session, and every record of the type's target (its
+    answer, actions.jsonl line, audit entry and receipt) with the receipt last."""
     env.manager.settings.witness_enabled = True
     session_id = await env.create(path)
     session = env.manager.sessions[session_id]
@@ -224,7 +224,7 @@ async def _typed_into(env: Any, path: str, by: str, label: str, selector: str, t
         items = (await env.manager.observe(session_id, preset="text"))["interactables"]
         (field,) = [item for item in items if item.get("label") == label]
         target = {"element_id": field["element_id"]}
-    result = await env.manager.type(session_id, text=text, **target)
+    result = await env.manager.type(session_id, text=text, **target, **options)
     (line,) = _type_lines(session)
     (event,) = _type_events(spy)
     receipt = await _type_receipt(env, session_id)
@@ -435,7 +435,7 @@ async def test_a_field_secret_only_while_the_text_goes_in_keeps_no_preview(tmp_p
 async def test_a_field_whose_page_sets_other_attributes_while_the_text_goes_in_shows_its_preview(
     tmp_path: Path, by: str
 ) -> None:
-    # The control for item 7: only the attributes is_sensitive_field reads are heard.
+    # The control for item 7: only the attributes field_reads_secret reads are heard.
     async with browser_env(tmp_path, {"/note": RESTYLED_WHILE_THE_TEXT_GOES_IN}) as env:
         session, records = await _typed_into(env, "/note", by, "Note", "#f", TEXT)
 
@@ -497,7 +497,7 @@ async def _holds_kept(env: Any, session: Any, element_id: str) -> int:
 
 
 # A page that counts the capture listeners for focus events its own world has on its nodes (window.listening), as a
-# hold by selector puts them there, and can be told what else to do when one is put on (window.onHold).
+# hold by selector put them there, and can be told what else to do when one is put on (window.onHold).
 COUNTS_LISTENERS = (
     "<script>window.listening = 0; window.onHold = () => {};"
     "for (const [name, by] of [[`addEventListener`, 1], [`removeEventListener`, -1]]) {"
@@ -514,11 +514,13 @@ BUSY_AS_THE_HOLD_IS_MADE = (
     f"const until = performance.now() + {BUSY_MS}; while (performance.now() < until); }};</script>"
     '<textarea id="note" aria-label="Note"></textarea>'
 )
-# A page whose next read of an attribute, once text has gone into the field, throws: the hold's read as it is released.
+# A page whose next read of an attribute, once text has gone into the field, throws: the hold's read as it is released,
+# which reads a field's attributes in no namespace (getAttributeNS).
 A_READ_THROWS_ONCE_TYPED = (
     f'<title>note</title>{COUNTS_LISTENERS}<textarea id="note" aria-label="Note"></textarea><script>'
-    "document.getElementById(`note`).addEventListener(`input`, () => { const real = Element.prototype.getAttribute;"
-    " Element.prototype.getAttribute = function () { Element.prototype.getAttribute = real; throw new Error(`no`); };"
+    "document.getElementById(`note`).addEventListener(`input`, () => { const real = Element.prototype.getAttributeNS;"
+    " Element.prototype.getAttributeNS = function () {"
+    " Element.prototype.getAttributeNS = real; throw new Error(`no`); };"
     "}, { once: true });</script>"
 )
 
@@ -527,31 +529,27 @@ async def _listening(session: Any) -> int:
     return await session.page.evaluate("() => window.listening")
 
 
-async def test_a_take_by_selector_the_page_holds_up_past_its_bound_keeps_no_preview(tmp_path: Path) -> None:
-    # Locator.evaluate_handle(timeout=) bounds the wait for the element, not the evaluation on it: the type waited
-    # for the page however long it took, where its docstring said a second. The take is given up at its bound, the
-    # text is typed, and the hold, which the page made all the same, is released once its handle arrives.
+async def test_a_page_that_hooks_its_own_listener_methods_cannot_hold_up_a_take_by_selector(tmp_path: Path) -> None:
+    # By selector the hold put its listeners on in the page's own world, and a page busy past the take's bound as the
+    # first went on held the take there. The hold's listeners go on in the isolated world: the page's hook neither
+    # sees them nor runs, nothing holds the take up, and the textarea keeps its preview.
     async with browser_env(tmp_path, {"/note": BUSY_AS_THE_HOLD_IS_MADE}) as env:
         session, records = await _typed_into(env, "/note", "selector", "Note", "#note", "ordinary note text")
 
         assert await session.page.input_value("#note") == "ordinary note text"
-        _assert_withheld(records)
-        for _ in range(100):
-            if await _listening(session) == 0:
-                break
-            await session.page.wait_for_timeout(50)
+        _assert_shown(records, "ordinary note text")
         assert await _listening(session) == 0
 
 
-async def test_a_release_by_selector_whose_read_throws_still_takes_its_listeners_off(tmp_path: Path) -> None:
-    # The release script read before it released, and a read that threw skipped the release: the node kept the
-    # hold's listeners until its document went. It can throw in the page's own world, where the page may have
-    # replaced what it calls.
+async def test_a_page_whose_own_attribute_read_throws_does_not_reach_a_release_by_selector(tmp_path: Path) -> None:
+    # The release script read before it released, and a read that threw in the page's own world, where the page had
+    # replaced what it called, skipped the release. The hold's reads are the isolated world's: the page's throwing
+    # getAttribute does not reach them, and the textarea keeps its preview.
     async with browser_env(tmp_path, {"/note": A_READ_THROWS_ONCE_TYPED}) as env:
         session, records = await _typed_into(env, "/note", "selector", "Note", "#note", "ordinary note text")
 
         assert await session.page.input_value("#note") == "ordinary note text"
-        _assert_withheld(records)
+        _assert_shown(records, "ordinary note text")
         assert await _listening(session) == 0
 
 
@@ -575,23 +573,20 @@ def _listener_method_throws(method: str, event_type: str) -> str:
     )
 
 
-@pytest.mark.parametrize(
-    ("method", "event_type", "kept"), [("add", "focus", 0), ("remove", "blur", 1)], ids=["add", "remove"]
-)
-async def test_a_hold_whose_page_throws_for_one_listener_still_takes_the_others_off(
-    tmp_path: Path, method: str, event_type: str, kept: int
+@pytest.mark.parametrize(("method", "event_type"), [("add", "focus"), ("remove", "blur")], ids=["add", "remove"])
+async def test_a_page_whose_listener_methods_throw_does_not_reach_a_hold_by_selector(
+    tmp_path: Path, method: str, event_type: str
 ) -> None:
-    # By selector the hold puts its listeners on in the page's own world, with what the page has made of
-    # EventTarget.prototype. One that threw as it was put on ended the take with the listener before it on the node
-    # and no hold to take it off; one that threw as it was taken off left those after it. Each goes on and comes off
-    # on its own: a hold that could not put one on says focus left (the preview is withheld), and only a listener
-    # whose own removal threw stays.
+    # By selector the hold put its listeners on in the page's own world, with what the page had made of
+    # EventTarget.prototype: one that threw as it was put on ended the take, and one that threw as it was taken off
+    # left those after it. The hold's listeners go on and come off through the isolated world's methods: the page's
+    # throw does not reach them, its world keeps none of them, and the textarea keeps its preview.
     async with browser_env(tmp_path, {"/note": _listener_method_throws(method, event_type)}) as env:
         session, records = await _typed_into(env, "/note", "selector", "Note", "#note", "ordinary note text")
 
         assert await session.page.input_value("#note") == "ordinary note text"
-        _assert_withheld(records)
-        assert await session.page.evaluate("() => window.kept()") == kept
+        _assert_shown(records, "ordinary note text")
+        assert await session.page.evaluate("() => window.kept()") == 0
 
 
 async def test_a_release_by_element_id_whose_read_throws_still_gives_the_hold_back(tmp_path: Path) -> None:
@@ -628,10 +623,16 @@ async def test_a_release_by_element_id_whose_read_throws_still_gives_the_hold_ba
         assert released == {"threw": True, "kept": 0, "heard": []}
 
 
-# B1-fix3 item 6 (Opus round 3 #7): the parts of the hold's observer no test held. Each runs the selector's scripts
-# as the type does, in the page's own world, on a plain field with focus.
+# B1-fix3 item 6 (Opus round 3 #7): the parts of the hold's observer no test held. Each runs the hold's scripts as a
+# type by selector does, in the element ids' world, on a plain field with focus; a change made in the same task as a
+# read is made from there.
 A_FIELD_WITH_FOCUS = '<title>note</title><input id="f" aria-label="Name"><script>f.focus();</script>'
-HOLD_TAKEN = f"() => {{ window.hold = ({FIELD_HOLD_TAKE_SCRIPT})(f); return window.hold.node === f; }}"
+# Take the hold under the nonce, and keep it where a later call in the world finds it once it is released.
+HOLD_TAKEN = (
+    f"(nonce, registry) => {{ const read = ({ELEMENT_FIELD_HOLD_SCRIPT})(null, nonce, registry);"
+    " globalThis.heldForTheTest = registry.fieldHolds.get(nonce);"
+    " return read !== null && globalThis.heldForTheTest.node === document.getElementById('f'); }"
+)
 
 
 async def test_a_released_hold_leaves_no_observer_on_its_field(tmp_path: Path) -> None:
@@ -639,20 +640,23 @@ async def test_a_released_hold_leaves_no_observer_on_its_field(tmp_path: Path) -
     # of the field's naming attributes for as long as the page lived.
     async with browser_env(tmp_path, {"/f": A_FIELD_WITH_FOCUS}) as env:
         page = env.manager.sessions[await env.create("/f")].page
-        assert await page.evaluate(HOLD_TAKEN) is True
-        await page.evaluate(f"() => ({FIELD_HOLD_RELEASE_SCRIPT})(window.hold)")
+        ids = env.manager.element_ids
+        assert await ids.evaluate(page, HOLD_TAKEN, "nonce") is True
+        await ids.focused_field(page).release_field("nonce", within_ms=1000)
 
-        recorded = await page.evaluate(
-            "() => { f.setAttribute('placeholder', 'Password'); return window.hold.observer.takeRecords().length; }"
+        recorded = await ids.evaluate(
+            page,
+            "() => { Element.prototype.setAttribute.call(document.getElementById('f'), 'placeholder', 'Password');"
+            " return MutationObserver.prototype.takeRecords.call(globalThis.heldForTheTest.observer).length; }",
         )
 
         assert recorded == 0
 
 
-async def test_a_hold_whose_observer_cannot_be_put_on_reads_secret(tmp_path: Path) -> None:
-    # By selector the observer is the page's MutationObserver: one whose observe throws hears no change, and a hold
-    # that cannot hear one cannot say the page changed none. The preview is withheld, as for a listener that cannot
-    # go on.
+async def test_a_page_whose_observer_cannot_be_put_on_does_not_reach_a_hold_by_selector(tmp_path: Path) -> None:
+    # By selector the observer was the page's MutationObserver, and one whose observe threw heard no change: the hold
+    # said the page had changed one, and the preview was withheld. The hold's observer is the isolated world's, which
+    # the page's world does not reach: the textarea keeps its preview.
     page = (
         "<script>MutationObserver.prototype.observe = function () { throw new Error('no'); };</script>"
         '<title>note</title><textarea id="note" aria-label="Note"></textarea>'
@@ -661,7 +665,7 @@ async def test_a_hold_whose_observer_cannot_be_put_on_reads_secret(tmp_path: Pat
         session, records = await _typed_into(env, "/note", "selector", "Note", "#note", "ordinary note text")
 
         assert await session.page.input_value("#note") == "ordinary note text"
-        _assert_withheld(records)
+        _assert_shown(records, "ordinary note text")
 
 
 async def test_a_change_made_in_the_task_of_the_read_reads_secret(tmp_path: Path) -> None:
@@ -670,12 +674,18 @@ async def test_a_change_made_in_the_task_of_the_read_reads_secret(tmp_path: Path
     # Here the field is named a password field and plain again, which its attributes alone no longer show.
     async with browser_env(tmp_path, {"/f": A_FIELD_WITH_FOCUS}) as env:
         page = env.manager.sessions[await env.create("/f")].page
-        assert await page.evaluate(HOLD_TAKEN) is True
+        ids = env.manager.element_ids
+        assert await ids.evaluate(page, HOLD_TAKEN, "nonce") is True
 
-        read = await page.evaluate(
-            "() => { f.setAttribute('aria-label', 'Password'); f.setAttribute('aria-label', 'Name');"
-            f" return ({FIELD_HOLD_READ_SCRIPT})(window.hold); }}"
+        read = await ids.evaluate(
+            page,
+            "(nonce, registry) => { const f = document.getElementById('f');"
+            " Element.prototype.setAttribute.call(f, 'aria-label', 'Password');"
+            " Element.prototype.setAttribute.call(f, 'aria-label', 'Name');"
+            f" return ({ELEMENT_FIELD_HOLD_SCRIPT})(null, nonce, registry); }}",
+            "nonce",
         )
+        await ids.focused_field(page).release_field("nonce", within_ms=1000)
 
         assert read is None
 
@@ -738,14 +748,19 @@ async def test_a_text_whose_enter_moves_focus_into_the_held_nodes_own_shadow_tre
 
 
 @pytest.mark.parametrize("by", ["selector", "element_id"])
-async def test_a_component_that_keeps_focus_itself_shows_its_preview(tmp_path: Path, by: str) -> None:
-    # The control: a shadow tree below the held node withholds nothing by itself. No key moves focus, the component
-    # reads not secret, and the hold's listeners are off again, its shadow root's with them (by selector they are
-    # the page's world's, which the page counts).
+async def test_a_component_that_keeps_focus_itself_keeps_no_preview(tmp_path: Path, by: str) -> None:
+    # A text box by its role alone, a div that takes the keys itself, is no ordinary text field: its preview showed
+    # whatever its component did with the keys. No key moves focus, the component reads not secret, the reason says
+    # what it is, and the hold is given back: the element ids' world keeps none, and the page's own world, which counts
+    # the listeners put on through its methods, has none either (the hold's are the isolated world's).
     async with browser_env(tmp_path, {"/login": _component(OWN_ROOT, head=COUNTS_LISTENERS)}) as env:
         session, records = await _typed_into(env, "/login", by, "User", "#box", "alice")
 
-        _assert_shown(records, "alice")
+        _assert_withheld(records)
+        for kept in records[:-1]:
+            assert kept.get("text_redacted_reason") == "not_a_text_field", kept
+        holds = "(arg, registry) => registry.fieldHolds.size"
+        assert await env.manager.element_ids.evaluate(session.page, holds) == 0
         assert await _listening(session) == 0
 
 
@@ -810,7 +825,7 @@ NOT_THE_FOCUSED_ELEMENT = {
 async def test_a_type_by_selector_holds_the_focused_element_whatever_the_page_answers_for_it(
     tmp_path: Path, answers: str
 ) -> None:
-    # Gemini 4 Carbon's read of FX9c4 (1): by selector the hold and the focus check run in the page's own world, and
+    # Gemini 4 Carbon's read of FX9c4 (1): by selector the hold and the focus check ran in the page's own world, and
     # read activeElement as a property, which a named element shadows on a document (and a page can define on a
     # shadow root). The hold was then of the image, or of the component, which read plain, and the preview kept what
     # went to the password field; and the field in the shadow root never had focus for the check, so nothing was

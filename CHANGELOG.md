@@ -68,8 +68,82 @@ All notable changes to auto-browser are documented here.
 - The stealth user-agent pool claims Chrome 159 and 158, and Edge 159, to match the Chromium 159 browser-node ships.
   It claimed Chrome 156 and 155, and Edge 156.
 
+### Upgrade notes
+
+- **Orchestrator step results now redact typed secrets (`3-1`), reversing the earlier note that `decision` kept what
+  the model wrote (`CHANGELOG.md` 1.18.1).** Whenever a step is marked `sensitive=True`, its execution sets
+  `text_redacted=True`, or its approval read the field as `secret`/`unread`, `decision["text"]` is replaced with
+  `"[REDACTED]"` and `raw_text` is omitted before returning HTTP responses, writing `agent_steps.jsonl` /
+  `agent_runs.jsonl`, or storing job records. `AgentJobStore.startup()` scrubs pre-1.19.1 job JSON files; operators
+  who require retroactive scrubbing of older per-session `agent_steps.jsonl` / `agent_runs.jsonl` files should rotate
+  or remove historical session artifact directories.
+- **Approvals on secret/unread fields now store keyed digests on disk (`3-2`).** Non-`sensitive` `type` approvals
+  whose field read as `secret` or `unread` now store only a keyed HMAC digest in the approval file store and SQLite
+  (`PRAGMA secure_delete = ON`), keeping plaintext in memory only for 24 hours; pending or approved secret/unread
+  approvals from before a controller restart or migration will require re-requesting approval via the existing
+  `PermissionError` message.
+- **Per-session `proxy_server` overrides are refused by default and removed from MCP `browser.create_session`.**
+  Operators who pass explicit `proxy_server` values on `POST /sessions` must list allowed targets in
+  `ALLOWED_PROXY_HOSTS` (exact `scheme://host[:port]`, `host:port`, or `host`, comma-separated; no wildcards;
+  `http`, `https`, and `socks5` schemes only—`socks5h` is refused because Chromium ignores it and routes direct).
+  MCP callers should select an operator-configured `proxy_persona` instead. Multi-operator deployments that enable
+  `PROXY_PERSONA_FILE` should also set `API_ADMIN_OPERATORS` so non-admin callers cannot create personas pointing
+  outside `ALLOWED_PROXY_HOSTS`. Operator-configured `DEFAULT_PROXY_SERVER` and `proxy_persona` entries keep
+  working without `ALLOWED_PROXY_HOSTS`.
+
 ### Fixed
 
+- **Orchestrator and agent job storage no longer persist plaintext typed secrets (`3-1`).** Before, `BrowserOrchestrator`
+  and `AgentJobQueue` wrote raw `decision["text"]` and `raw_text` to HTTP responses, `agent_steps.jsonl`,
+  `agent_runs.jsonl`, and job JSON files even when `sensitive=True` or `text_redacted=True`. Both now redact secret
+  typed text and drop `raw_text` before creating `AgentStepResult`, and `AgentJobStore.startup()` scrubs pre-upgrade
+  job records.
+- **Approval storage no longer persists plaintext passwords on secret/unread fields when `sensitive=False` (`3-2`).**
+  Before, `ApprovalStore._stored_action` hashed `action.text` only when `action.sensitive` was `True`, leaving
+  plaintext on disk and in SQLite for non-`sensitive` `type` approvals on `secret`/`unread` fields. Now all
+  secret/unread `type` approvals are stored as keyed digests, `_actions_match` and `_needs_held_text` match and
+  restore held text cleanly across reuse and `field_read` transitions, SQLite enables `PRAGMA secure_delete = ON`,
+  and startup migrates pre-1.19.1 plaintext secret/unread records with a one-time `VACUUM`.
+- **Type action previews now show typed text only for ordinary read-write text fields that read not secret in the
+  isolated world, and report `text_redacted_reason` when withheld.** Both `element_id` and selector-mode `type` holds
+  now run inside the isolated `PageWorld` (`FocusedField`) so main-world prototype or `document.activeElement`
+  spoofing cannot trick a preview into showing a password, check closed shadow roots via a single bounded CDP
+  `DOM.describeNode` call, and propagate `text_redacted_reason` into trace events and Playwright exports.
+- **Secret field names are now judged by one unified linear rule across DOM reads, approvals, network headers,
+  witness receipts, run traces, and tool-call URL previews, and page scripts read attributes strictly in the null
+  namespace (`getAttributeNS(null, ...)`).** Before, separate surfaces checked different word lists (missing names
+  such as `cvv`, `pin`, `ssn`, `passwd`, `api_key`, `cc-csc`, and `one-time-code`), URL previews left `#fragment`
+  parameters unscrubbed, and non-null-namespace decoy attributes could shadow real field attributes under
+  `getAttribute`. All surfaces now share `pii_secret_fields` (with the 25-name plain allowlist such as `max_tokens`
+  and `next_page_token`, a 256-character fail-closed name cap, and deterministic structural caps on raw CDP DOM
+  nodes/attributes and trace item count/depth so ordinary large pages and multi-step runs stay intact while hostile
+  payloads fail closed).
+- **Docker publish workflow now isolates PR builds to `contents: read` and gates `workflow_dispatch` on `main` or
+  `v*` tags with green CI (`7b-1`).** Before, `pull_request` jobs shared write permissions with the publish job and
+  manual `workflow_dispatch` runs could push and attest `sha-*` images from unreviewed branches.
+- **`scripts/check_playwright_pins.py --installed` now verifies installed pip and npm Playwright versions against the
+  repository pins**, catching stale local `.venv` or `browser-node/node_modules` installs even when both sides share
+  the same stale Chromium revision.
+- **Benchmark & eval script reliability:** `benchmarks/webarena/run_stage0.py` now writes `run.json` after live
+  smoke execution with the real status (`smoke-executed`/`skipped`/`failed`), passes `base_url="http://127.0.0.1"`,
+  sets `API_BIND_SCOPE=loopback` and `ENABLE_TRACING=true`, checks observe/screenshot responses, closes sessions
+  before fetching `GET /sessions/{id}/trace`, saves screenshots and traces, and returns non-zero on failure;
+  `benchmarks/adapters/verifier_adapter.py` reads `auth_state.profile_name`; `ControllerEvalClient.run_spec()` always
+  closes its session in `finally`; and `scripts/fixture_live.py` uses exit code `77` for skipped runs instead of `0`.
+- **Explicit per-session `proxy_server` overrides now require `ALLOWED_PROXY_HOSTS`, never inherit default proxy
+  credentials, and are no longer exposed on MCP `browser.create_session`.** Before, `browser.create_session` in the
+  default `curated` MCP profile and `POST /sessions` forwarded arbitrary `proxy_server` URLs (such as cloud metadata
+  or internal hosts) without an allowlist check, and an explicit `proxy_server` without credentials silently fell back
+  to `DEFAULT_PROXY_USERNAME` and `DEFAULT_PROXY_PASSWORD`. Now `SessionCreation.create` refuses explicit
+  `proxy_server` unless it matches `ALLOWED_PROXY_HOSTS` (default empty), rejects embedded URL credentials,
+  whitespace/control chars, and unsupported `socks5h`, forwards only the canonicalized `scheme://host:port` to
+  Playwright, binds credentials strictly to their proxy source, strips `proxy_server`/`proxy_username`/`proxy_password`
+  from MCP `browser.create_session` (retaining `proxy_persona`), strips embedded credentials from persona API
+  summaries, and records credential-free `proxy_target` in `session_created` audit and witness metadata.
+- **`GET /share/{token}/observe` now strips authority credentials, query strings, and fragments from the returned
+  URL.** Before, shared view polls returned raw `session.page.url`, exposing OAuth query parameters (including
+  percent-encoded names) and `#access_token=...` fragments to unauthenticated share link viewers. The route now
+  returns only the credential-free scheme, host, port, and path.
 - **A shutdown that lands while a run's step, a returned run's end or a refusal is being written no longer leaves
   the job's record and its audit saying different things.** Before, a job stopped while a step was being recorded
   could read after the restart as interrupted on restart (`agent_job_interrupted_on_restart`) though its audit

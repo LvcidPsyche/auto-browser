@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .pii_cards import CARD_SHAPE, card_spans
-from .pii_secret_fields import SECRET_NAME_HINT, form_secret_values, json_secret_values
+from .pii_secret_fields import form_secret_values, json_secret_values
 from .pii_views import (
     Found,
     Span,
@@ -516,10 +516,10 @@ def _scrub_typed_text(text: str, content_type: str, replacement: str, enabled_pa
     return scrub_text(text, replacement, enabled_patterns)
 
 
-def _secret_names_apply(text: str, enabled_patterns: set[str] | None) -> bool:
-    """Whether to look for values that are secrets by name: the pattern that reports them is on, and `text`
-    holds a word that could be part of such a name."""
-    return (enabled_patterns is None or "password_field" in enabled_patterns) and bool(SECRET_NAME_HINT.search(text))
+def _secret_names_apply(enabled_patterns: set[str] | None) -> bool:
+    """Whether to look for values that are secrets by name: the pattern that reports them is on. Each name is read
+    only where it can be one (may_name_a_secret)."""
+    return enabled_patterns is None or "password_field" in enabled_patterns
 
 
 def _not_covered(found: list[Found], by_name: list[Found]) -> list[Found]:
@@ -551,7 +551,7 @@ def _scrub_pairs(text: str, replacement: str, enabled_patterns: set[str] | None,
                 continue  # the raw pass kept the name and redacted this value
             raw_start, raw_end = view.to_raw(start, end)
             found.append((raw_start, raw_end, _hit_record(name, raw_start, view.text[start:end])))
-    if _secret_names_apply(view.text, enabled_patterns):
+    if _secret_names_apply(enabled_patterns):
         found += _not_covered(found, form_secret_values(text, replacement))
     if not found:
         return ScrubResult(text=text, hits=plain.hits)
@@ -589,7 +589,7 @@ def _scrub_json_text(text: str, replacement: str, enabled_patterns: set[str] | N
             for start, end, name in find_pii_spans(decoded.text, enabled_patterns, json=True):
                 span = decoded.to_raw(start, end)
                 found.append((*span, _hit_record(name, span[0], decoded.text[start:end], _JSON_VALUE_ONLY)))
-    if _secret_names_apply(view.text, enabled_patterns):
+    if _secret_names_apply(enabled_patterns):
         found += _not_covered(found, json_secret_values(text, replacement))
     if not found:
         return ScrubResult(text=text)

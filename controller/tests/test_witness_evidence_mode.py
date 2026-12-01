@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,7 +18,7 @@ from app.action_errors import BrowserActionError
 from app.action_records import wait_for_pending_record
 from app.approvals import ApprovalRequiredError
 from app.audit import reset_current_operator, set_current_operator
-from app.browser.element_scripts import ELEMENT_FOCUS_PLACE_SCRIPT, FIELD_HOLD_TAKE_SCRIPT
+from app.browser.element_scripts import ELEMENT_FOCUS_PLACE_SCRIPT
 from app.browser.services.actions import FIELD_RECHECK_TIMEOUT_MS
 from app.browser.services.witness import BrowserWitnessService
 from app.browser_manager import BrowserManager, BrowserSession
@@ -36,7 +37,7 @@ from app.witness import (
 from tests.test_actions_verification import PAGE as VERIFIED_PAGE
 from tests.test_actions_verification import URL as VERIFIED_URL
 from tests.test_actions_verification import _session as _actions_session
-from tests.test_browser_manager_actions import FakeContext, FakeLocator, FakePage
+from tests.test_browser_manager_actions import FakeContext, FakeLocator, FakePage, hold_by_selector_on_fake_pages
 from tests.test_browser_manager_actions import _settings as _actions_settings
 
 NAMED_OPERATOR = {"id": "alice", "source": "header"}
@@ -162,6 +163,40 @@ KEPT_TARGETS = [
 @pytest.mark.parametrize("target", KEPT_TARGETS)
 def test_a_restricted_receipt_keeps_the_targets_real_callers_record(target: dict) -> None:
     assert WitnessPolicyEngine.redact_target(target, evidence_mode="restricted") == target
+
+
+# `totp` names a secret; the one record kept under it is the TOTP autofill's own, at the top of the target: the selector
+# it found the code's field by and how long the code was (press-after-totp above).
+NOT_THE_AUTOFILLS_RECORD = [
+    pytest.param({"key": "Enter", "totp": "123456"}, id="a-code"),
+    pytest.param(
+        {"key": "Enter", "totp": {"selector": "#otp", "code_length": 6, "code": "123456"}}, id="a-code-beside"
+    ),
+    pytest.param({"key": "Enter", "totp": {"selector": "#otp", "code_length": "123456"}}, id="a-code-as-its-length"),
+    pytest.param(
+        {"key": "Enter", "totp": {"selector": {"code": "123456"}, "code_length": 6}}, id="a-code-as-its-selector"
+    ),
+    pytest.param({"key": "Enter", "totp": {"code": "123456"}}, id="another-record"),
+    pytest.param({"nested": {"totp": {"selector": "#otp", "code_length": 6}}}, id="below-the-top"),
+]
+
+
+@pytest.mark.parametrize("target", NOT_THE_AUTOFILLS_RECORD)
+def test_a_restricted_receipt_withholds_a_totp_key_but_the_autofills_own_record(target: dict) -> None:
+    restricted = WitnessPolicyEngine.redact_target(target, evidence_mode="restricted")
+
+    assert "123456" not in json.dumps(restricted)
+    shown = restricted.get("nested", restricted)
+    assert shown["totp"] == "[REDACTED]"
+
+
+def test_a_restricted_receipt_keeps_a_copy_of_the_totp_autofills_record() -> None:
+    target = {"key": "Enter", "totp": {"selector": "#otp", "code_length": 6}}
+
+    restricted = WitnessPolicyEngine.redact_target(target, evidence_mode="restricted")
+    restricted["totp"]["selector"] = "#changed"
+
+    assert target["totp"] == {"selector": "#otp", "code_length": 6}
 
 
 def test_a_restricted_target_redacts_secret_named_keys_at_any_depth() -> None:
@@ -505,6 +540,7 @@ def _typing_manager(tmp_path: Path) -> BrowserManager:
     manager._check_bot_challenge = AsyncMock(return_value=None)
     manager._light_snapshot = AsyncMock(return_value={**VERIFIED_PAGE, "tab_count": 1})
     manager._observation_payload = AsyncMock(return_value=VERIFIED_PAGE)
+    hold_by_selector_on_fake_pages(manager)
     page = FakePage(VERIFIED_URL)
     page.locators["#pw"] = FakeLocator("#pw", attributes={"type": "password"})
     manager.sessions["s1"] = _actions_session(tmp_path, page, FakeContext(page))
@@ -533,7 +569,18 @@ async def test_a_type_into_a_password_field_restricts_its_receipt(tmp_path: Path
 
 
 ELEMENT_ID = "op-" + "a" * 24
-NOT_SECRET = {"type": "text", "name": "note", "id": "note", "placeholder": "", "aria-label": "", "autocomplete": ""}
+
+
+def _field(**attributes: str) -> dict[str, Any]:
+    """A hold's read of a text input named note, with these attributes in place of its own: its attributes and its
+    kind (element_scripts._FIELD_READ_JS), of the input type its type attribute gives it."""
+    named = {"type": "text", "name": "note", "id": "note", "placeholder": "", "aria-label": "", "autocomplete": ""}
+    named |= attributes
+    kind = {"tag": "INPUT", "input_type": named["type"], "editing_host": False, "read_write": True}
+    return {"attributes": named, "kind": kind}
+
+
+NOT_SECRET = _field()
 
 
 def _fake_element(read: AsyncMock, *, released: AsyncMock | None = None) -> SimpleNamespace:
@@ -627,13 +674,12 @@ async def test_a_type_cancelled_while_it_reads_its_fields_attributes_keeps_no_pr
     session = manager.sessions["s1"]
     reading = asyncio.Event()
 
-    async def never_answers(_script: str, **_given: Any) -> None:
+    async def never_answers(_nonce: str, **_given: Any) -> None:
         reading.set()
         await asyncio.Event().wait()
 
-    field = FakeLocator("#field")
-    field.element.evaluate_handle = AsyncMock(side_effect=never_answers)
-    session.page.locators["#field"] = field
+    session.page.locators["#field"] = FakeLocator("#field")
+    session.page.focused_field.hold_field = AsyncMock(side_effect=never_answers)
 
     typing = asyncio.create_task(manager.type("s1", selector="#field", text="hunter2-secret"))
     await asyncio.wait_for(reading.wait(), 5)
@@ -643,6 +689,34 @@ async def test_a_type_cancelled_while_it_reads_its_fields_attributes_keeps_no_pr
     await wait_for_pending_record(session)
 
     _assert_withheld_and_restricted(*await _type_targets_and_receipt(manager))
+
+
+@pytest.mark.parametrize("by", ["selector", "element_id"])
+async def test_a_type_cancelled_in_its_release_keeps_the_reason_its_take_read(tmp_path: Path, by: str) -> None:
+    # The records took the type's reason after the release, in the same finally: a cancellation in the release skipped
+    # that, and every record of a type into a password field said not_read.
+    manager = _typing_manager(tmp_path)
+    manager.settings.witness_enabled = True
+    session = manager.sessions["s1"]
+    if by == "selector":
+        session.page.focused_field.release_field = AsyncMock(side_effect=asyncio.CancelledError)
+        named = {"selector": "#pw"}
+    else:
+        taken = AsyncMock(return_value=_field(type="password"))
+        released = AsyncMock(side_effect=asyncio.CancelledError)
+        manager.element_ids.element = Mock(return_value=_fake_element(taken, released=released))
+        manager.actions.elements.focus = AsyncMock()
+        manager.actions.elements.require_focus = AsyncMock()
+        named = {"element_id": ELEMENT_ID}
+
+    with patch("asyncio.sleep", new=AsyncMock()), pytest.raises(asyncio.CancelledError):
+        await manager.type("s1", text="hunter2-secret", **named)
+    await wait_for_pending_record(session)
+
+    targets, receipt = await _type_targets_and_receipt(manager)
+    _assert_withheld_and_restricted(targets, receipt)
+    for target in (*targets, receipt.target):
+        assert target.get("text_redacted_reason") == "secret_field", target
 
 
 def _field_that_turns_secret(manager: BrowserManager, by: str, when: str) -> dict[str, str]:
@@ -663,7 +737,7 @@ def _field_that_turns_secret(manager: BrowserManager, by: str, when: str) -> dic
         manager.actions.elements.require_focus = AsyncMock()
 
         def turn_secret() -> None:
-            answer.return_value = {**NOT_SECRET, "type": "password"}
+            answer.return_value = _field(type="password")
 
         named = {"element_id": ELEMENT_ID}
     if when == "on-focus" and by == "selector":
@@ -718,7 +792,7 @@ async def test_a_secret_field_turned_plain_as_the_text_goes_in_keeps_no_preview(
         page.keyboard.type = AsyncMock(side_effect=lambda *_: field.attributes.update(type="text"))
         named = {"selector": "#login"}
     else:
-        answer = AsyncMock(return_value={**NOT_SECRET, "type": "password"})
+        answer = AsyncMock(return_value=_field(type="password"))
         manager.element_ids.element = Mock(return_value=_fake_element(answer))
         manager.actions.elements.focus = AsyncMock()
         manager.actions.elements.require_focus = AsyncMock()
@@ -744,11 +818,9 @@ async def test_a_read_once_the_text_is_in_that_fails_keeps_no_preview(tmp_path: 
     page.keyboard.type = AsyncMock(side_effect=typed.append)
     if by == "selector":
         field = FakeLocator("#login", attributes={"type": "text", "name": "login"})
-        hold = field._hold(FIELD_HOLD_TAKE_SCRIPT)
         gone = PlaywrightError("Execution context was destroyed, most likely because of a navigation")
-        read = hold.evaluate.side_effect
-        hold.evaluate = AsyncMock(side_effect=lambda script: _raise(gone) if typed else read(script))
-        field.element.evaluate_handle = AsyncMock(return_value=hold)
+        # The one read once the text is in: the release's.
+        page.focused_field.release_field = AsyncMock(side_effect=gone)
         page.locators["#login"] = field
         named = {"selector": "#login"}
     else:
@@ -767,10 +839,10 @@ async def test_a_read_once_the_text_is_in_that_fails_keeps_no_preview(tmp_path: 
     _assert_withheld_and_restricted([result["target"], *targets], receipt)
     if by == "selector":
         # No wait for the field remains: the read is of the node held, which fails at once where the page took it
-        # away, and no read finds the selector's field anew (each waited a second for one gone). The hold is given
-        # back all the same, and the element it was made on.
+        # away, and no read finds the selector's field anew (each waited a second for one gone). The hold's release is
+        # asked for all the same, and the element found for the checks through the clear is given back.
         field.get_attribute.assert_not_awaited()
-        hold.dispose.assert_awaited_once()
+        page.focused_field.release_field.assert_awaited_once()
         field.element.dispose.assert_awaited_once()
 
 
@@ -880,9 +952,9 @@ async def test_a_text_into_a_plain_field_that_keeps_focus_shows_its_preview(tmp_
 @pytest.mark.parametrize("ends", ["typed", "typing-fails", "cancelled"])
 @pytest.mark.parametrize("by", ["selector", "element_id"])
 async def test_a_type_gives_its_hold_of_the_field_back_however_it_ends(tmp_path: Path, by: str, ends: str) -> None:
-    # The hold is a handle of the page's, made on the handle of the selector's element (by selector), or a record in
-    # the element ids' world (by element_id), which the page keeps until it is given back: once, whether the text
-    # went in, a keystroke failed or the type was cancelled as it typed.
+    # The hold is a record in the element ids' world, which the page keeps until it is given back (by selector the
+    # element found for the checks through the clear too): once, whether the text went in, a keystroke failed or the
+    # type was cancelled as it typed.
     manager = _typing_manager(tmp_path)
     manager.settings.witness_enabled = True
     session = manager.sessions["s1"]
@@ -913,46 +985,54 @@ async def test_a_type_gives_its_hold_of_the_field_back_however_it_ends(tmp_path:
 
     if by == "selector":
         (hold,) = field.holds
-        hold.dispose.assert_awaited_once()
+        assert hold.releases == 1
         field.element.dispose.assert_awaited_once()
         field.get_attribute.assert_not_awaited()  # no read finds the selector's field anew
     else:
         field.release_field.assert_awaited_once()
 
 
-@pytest.mark.parametrize("fails", ["finding-the-field", "taking-the-hold", "the-read-before-the-text"])
+@pytest.mark.parametrize("fails", ["reaching-the-world", "taking-the-hold", "the-read-before-the-text"])
 async def test_a_field_by_selector_that_cannot_be_held_or_read_keeps_no_preview_and_is_typed_into(
     tmp_path: Path, fails: str
 ) -> None:
     # By selector a hold that cannot be taken, or read, says nothing of the node the text goes to: the text is typed,
-    # as before, and its preview stays withheld. The wait for the field is FIELD_RECHECK_TIMEOUT_MS at most: it had
-    # focus a moment ago. What was taken before the step that failed is given back. A field that cannot be found is
-    # typed into only where the type does not clear it first: one that does is refused (the test below).
+    # as before, and its preview stays withheld. The hold is the element ids' world's: one the page's session cannot
+    # reach at all (this fake page has none, so the real FocusedField's calls fail), a take the world fails, and a
+    # read once the clear is done that does not answer. A type that clears finds the selector's element for its
+    # checks, within FIELD_RECHECK_TIMEOUT_MS (it had focus a moment ago), and gives it back; one that does not finds
+    # none.
     manager = _typing_manager(tmp_path)
     manager.settings.witness_enabled = True
     page = manager.sessions["s1"].page
     field = FakeLocator("#note", attributes={"type": "text", "name": "note"})
     page.locators["#note"] = field
-    gone = PlaywrightTimeoutError("Timeout 1000ms exceeded.")
-    if fails == "finding-the-field":
-        field.element_handle = AsyncMock(side_effect=gone)
+    if fails == "reaching-the-world":
+        del manager.element_ids.focused_field  # the real one, as ElementIds has it
     elif fails == "taking-the-hold":
-        field.element.evaluate_handle = AsyncMock(side_effect=PlaywrightError("Execution context was destroyed"))
+        page.focused_field.hold_field = AsyncMock(side_effect=PlaywrightError("Execution context was destroyed"))
     else:
-        hold = field._hold(FIELD_HOLD_TAKE_SCRIPT)
-        hold.evaluate = AsyncMock(side_effect=gone)
-        field.element.evaluate_handle = AsyncMock(return_value=hold)
+        take = page.focused_field.hold_field.side_effect
+        asked: list[str] = []
+
+        async def the_second_read_fails(nonce: str, **bounds: Any) -> Any:
+            asked.append(nonce)
+            if len(asked) == 2:
+                raise PlaywrightTimeoutError("Timeout 1000ms exceeded.")
+            return await take(nonce, **bounds)
+
+        page.focused_field.hold_field = AsyncMock(side_effect=the_second_read_fails)
+    clear_first = fails != "reaching-the-world"
 
     with patch("asyncio.sleep", new=AsyncMock()):
-        result = await manager.type(
-            "s1", selector="#note", text="hunter2-secret", clear_first=fails != "finding-the-field"
-        )
+        result = await manager.type("s1", selector="#note", text="hunter2-secret", clear_first=clear_first)
 
     assert "".join(call.args[0] for call in page.keyboard.type.await_args_list) == "hunter2-secret"
-    assert field.element_handle.await_args.kwargs["timeout"] == FIELD_RECHECK_TIMEOUT_MS
-    assert field.element.dispose.await_count == (0 if fails == "finding-the-field" else 1)
+    if clear_first:
+        assert field.element_handle.await_args.kwargs["timeout"] == FIELD_RECHECK_TIMEOUT_MS
+    assert field.element.dispose.await_count == field.element_handle.await_count == (1 if clear_first else 0)
     for hold in field.holds:
-        hold.dispose.assert_awaited_once()
+        assert hold.releases == 1
     targets, receipt = await _type_targets_and_receipt(manager)
     _assert_withheld_and_restricted([result["target"], *targets], receipt)
 
@@ -1000,7 +1080,7 @@ async def test_a_type_by_selector_whose_field_does_not_keep_focus_through_its_cl
     # the one it took. The element found is given back.
     if pressed:
         (hold,) = field.holds
-        hold.dispose.assert_awaited_once()
+        assert hold.releases == 1
     else:
         assert field.holds == []
     assert field.element.dispose.await_count == (0 if lost == "not-found-again" else 1)
@@ -1030,8 +1110,7 @@ async def test_a_type_by_element_id_refused_at_its_clear_has_taken_no_hold_to_gi
 
 async def test_the_focus_checks_through_a_clear_by_selector_ask_the_element_found_once(tmp_path: Path) -> None:
     # The control, and what is asked: the element the selector found as the type focused it, once before the clear
-    # and once after each of its keys, and the hold is made on the same element. The locator would find the
-    # selector's element anew.
+    # and once after each of its keys. The locator would find the selector's element anew.
     manager = _typing_manager(tmp_path)
     page = manager.sessions["s1"].page
     field = FakeLocator("#note", attributes={"type": "text", "name": "note"})
@@ -1046,8 +1125,9 @@ async def test_the_focus_checks_through_a_clear_by_selector_ask_the_element_foun
 
     assert [call.args[0] for call in page.keyboard.press.await_args_list] == ["Control+a", "Delete"]
     assert [call.args for call in field.element.evaluate.await_args_list] == [(ELEMENT_FOCUS_PLACE_SCRIPT,)] * 3
-    # One find for each type: the type that clears finds its element before the clear, and holds that one.
-    assert field.element_handle.await_count == 2
+    # One find, the type that clears: it finds its element before the clear. The hold is the element ids' world's,
+    # taken on the node keys go to, so a type that does not clear finds none.
+    assert field.element_handle.await_count == 1
     # The locator is asked as often with a clear as without: for the focus that precedes it, and no more.
     assert field.evaluate.await_count == 2 * asked_of_the_locator
 

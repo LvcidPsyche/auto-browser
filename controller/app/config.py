@@ -456,10 +456,14 @@ class Settings(BaseSettings):
     # SSE keepalive — how often to send a comment to prevent proxy timeouts
     sse_keepalive_seconds: float = Field(15.0, alias="SSE_KEEPALIVE_SECONDS")
 
-    # Proxy (session-level override supported in CreateSessionRequest)
+    # Proxy (session-level override supported in POST /sessions only when allowlisted)
     default_proxy_server: str | None = Field(None, alias="DEFAULT_PROXY_SERVER", repr=False)
     default_proxy_username: str | None = Field(None, alias="DEFAULT_PROXY_USERNAME")
     default_proxy_password: str | None = Field(None, alias="DEFAULT_PROXY_PASSWORD", repr=False)
+    # Comma-separated explicit proxy_server targets allowed on POST /sessions (empty = refuse all explicit
+    # proxy_server overrides; operator DEFAULT_PROXY_SERVER and proxy_persona entries still work). Entries may
+    # be exact scheme://host[:port], host:port, or host (no wildcards).
+    allowed_proxy_hosts: str = Field("", alias="ALLOWED_PROXY_HOSTS")
 
     # Proxy personas — path to JSON file mapping name → {server, username, password}
     proxy_persona_file: str | None = Field(None, alias="PROXY_PERSONA_FILE")
