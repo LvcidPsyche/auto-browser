@@ -92,6 +92,7 @@ class _Controller(unittest.TestCase):
                 "api_bearer_tokens": f"alice:{ALICE_TOKEN},bob:{BOB_TOKEN}",
                 "api_admin_operators": self.ADMINS,
                 "proxy_persona_file": str(self.personas),
+                "allowed_proxy_hosts": "new.test:3128",  # NEW_PERSONA's server, which a save is checked against
                 "mcp_tool_profile": "full",
             }
         )

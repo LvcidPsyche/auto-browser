@@ -17,6 +17,8 @@ import pytest
 from app.proxy_personas import ProxyPersonaFileError, ProxyPersonaStore, warn_about_ownerless_personas
 
 CORRUPT = '{"a": {"server": "http://a:1"'
+# The hosts these tests save personas for, which set_persona checks against ALLOWED_PROXY_HOSTS.
+SAVED_HOSTS = "a,b,c,z"
 
 
 def test_a_missing_file_reads_as_empty(tmp_path: Path):
@@ -28,7 +30,7 @@ def test_a_missing_file_reads_as_empty(tmp_path: Path):
 def test_save_refuses_and_leaves_an_unusable_file_untouched(tmp_path: Path, content: str):
     path = tmp_path / "personas.json"
     path.write_text(content, encoding="utf-8")
-    store = ProxyPersonaStore(path)
+    store = ProxyPersonaStore(path, allowed_proxy_hosts=SAVED_HOSTS)
 
     with pytest.raises(ProxyPersonaFileError) as caught:
         store.set_persona("z", server="http://z:1")
@@ -53,7 +55,7 @@ def test_reads_report_the_error_instead_of_an_empty_set(tmp_path: Path):
 
 def test_a_transient_read_failure_does_not_wipe_the_file(tmp_path: Path):
     path = tmp_path / "personas.json"
-    store = ProxyPersonaStore(path)
+    store = ProxyPersonaStore(path, allowed_proxy_hosts=SAVED_HOSTS)
     for name in ("a", "b"):
         store.set_persona(name, server=f"http://{name}:1")
     before = path.read_text(encoding="utf-8")
@@ -113,7 +115,7 @@ def test_saving_one_persona_keeps_an_invalid_entry_as_written(tmp_path: Path):
     broken = {"serber": "http://typo:1", "note": "fix me"}
     _write(path, {"broken": broken, "not-an-object": 7})
 
-    ProxyPersonaStore(path).set_persona("z", server="http://z:1")
+    ProxyPersonaStore(path, allowed_proxy_hosts=SAVED_HOSTS).set_persona("z", server="http://z:1")
 
     saved = json.loads(path.read_text(encoding="utf-8"))
     assert saved["broken"] == broken
@@ -126,7 +128,7 @@ def test_updating_a_persona_keeps_the_keys_added_to_it_by_hand(tmp_path: Path, r
     path = tmp_path / "personas.json"
     _write(path, {raw_name: {"server": "http://a:1", "region": "eu", "tags": ["x"]}})
 
-    ProxyPersonaStore(path).set_persona("a", server="http://a:2", description="moved")
+    ProxyPersonaStore(path, allowed_proxy_hosts=SAVED_HOSTS).set_persona("a", server="http://a:2", description="moved")
 
     assert json.loads(path.read_text(encoding="utf-8")) == {
         "a": {
@@ -137,6 +139,7 @@ def test_updating_a_persona_keeps_the_keys_added_to_it_by_hand(tmp_path: Path, r
             "password": None,
             "description": "moved",
             "owner": None,
+            "saved_through": "api",
         }
     }
 
@@ -158,7 +161,7 @@ def test_saving_a_persona_keeps_its_place_in_the_file(tmp_path: Path, content: d
     path = tmp_path / "personas.json"
     _write(path, content)
 
-    ProxyPersonaStore(path).set_persona("a", server="http://a:2")
+    ProxyPersonaStore(path, allowed_proxy_hosts=SAVED_HOSTS).set_persona("a", server="http://a:2")
 
     saved = json.loads(path.read_text(encoding="utf-8"))
     assert list(saved) == order

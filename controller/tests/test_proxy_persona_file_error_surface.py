@@ -29,6 +29,8 @@ from app.routes.sessions import create_sessions_router
 from app.tool_gateway import McpToolGateway
 
 CORRUPT = '{"a": {"server": "http://a:1"'
+# The host a save asks for, so the save reaches the file: set_persona checks ALLOWED_PROXY_HOSTS first.
+SAVED_HOSTS = "z"
 
 
 @pytest.fixture
@@ -41,7 +43,7 @@ def corrupt_path(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def client(corrupt_path: Path) -> TestClient:
-    store = ProxyPersonaStore(corrupt_path)
+    store = ProxyPersonaStore(corrupt_path, allowed_proxy_hosts=SAVED_HOSTS)
 
     async def create_session(**kwargs):
         store.resolve_proxy(kwargs["proxy_persona"])
@@ -183,7 +185,7 @@ async def test_mcp_gets_the_same_fixed_text(corrupt_path: Path, tool: str, argum
         tool_profile="full",
         cron_service=SimpleNamespace(trigger_job=AsyncMock()),
         share_manager=Mock(),
-        proxy_store=ProxyPersonaStore(corrupt_path),
+        proxy_store=ProxyPersonaStore(corrupt_path, allowed_proxy_hosts=SAVED_HOSTS),
         vision_targeter=Mock(),
     )
 

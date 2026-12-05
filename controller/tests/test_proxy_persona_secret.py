@@ -32,7 +32,10 @@ class ProxyPersonaPasswordTests(unittest.IsolatedAsyncioTestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.path = self.root / "proxy-personas.json"
-        self.store = ProxyPersonaStore(self.path)
+        # The hosts these tests save personas for, which set_persona checks against ALLOWED_PROXY_HOSTS.
+        self.store = ProxyPersonaStore(
+            self.path, allowed_proxy_hosts="proxy.example.com,open.example.com,eu.example.com"
+        )
         self.store.set_persona(
             "us-east",
             server="http://proxy.example.com:8080",
