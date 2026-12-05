@@ -31,6 +31,7 @@ from collections import Counter
 from pathlib import Path
 
 from app.pii_secret_fields import FIELD_ATTRIBUTES
+from tests._module_strings import module_strings
 
 APP = Path(__file__).resolve().parents[1] / "app"
 # The attributes a page read judges a field by, the rule's and the role, those observe names an element by
@@ -52,7 +53,6 @@ READ_NAMES = frozenset(
         "method",
     }
 )
-PY = "{PY}"
 # The dashboard's own page, which the controller serves to the operator's browser: no script of it runs on a page the
 # controller drives.
 NOT_PAGE_SCRIPTS = {"routes/extensions/dashboard_html.py"}
@@ -125,29 +125,6 @@ ALLOWED = [
 ALLOWED_READS = Counter({(module, line): times for module, _why, line, times in ALLOWED})
 
 
-def _docstrings(tree: ast.AST) -> set[int]:
-    kinds = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
-    return {
-        id(node.body[0].value)
-        for node in ast.walk(tree)
-        if isinstance(node, kinds) and node.body and isinstance(node.body[0], ast.Expr)
-        and isinstance(node.body[0].value, ast.Constant) and isinstance(node.body[0].value.value, str)
-    }  # fmt: skip
-
-
-def _strings(tree: ast.AST) -> list[str]:
-    """Every string of a module, docstrings aside, an f-string whole with each interpolation as PY."""
-    skip = _docstrings(tree)
-    texts = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.JoinedStr):
-            texts.append("".join(part.value if isinstance(part, ast.Constant) else PY for part in node.values))
-            skip.update(id(part) for part in node.values)
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in skip:
-            texts.append(node.value)
-    return texts
-
-
 def _line_start(text: str, position: int) -> int:
     return text.rfind("\n", 0, position) + 1
 
@@ -169,7 +146,7 @@ def _reads_by_module() -> Counter[tuple[str, str]]:
         module = path.relative_to(APP).as_posix()
         if module in NOT_PAGE_SCRIPTS:
             continue
-        for text in _strings(ast.parse(path.read_text(encoding="utf-8"))):
+        for _node, text in module_strings(ast.parse(path.read_text(encoding="utf-8"))):
             reads.update((module, line) for line in _other_reads(text))
     return reads
 
