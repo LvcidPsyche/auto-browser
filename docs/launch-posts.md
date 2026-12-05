@@ -68,21 +68,3 @@ Example:
 Repo:
 https://github.com/LvcidPsyche/auto-browser
 ```
-
-## X / Twitter
-
-```text
-Open-sourced Auto Browser today.
-
-It’s a local-first MCP-native browser agent for authorized workflows.
-
-- Playwright + FastAPI
-- real MCP server
-- reusable auth profiles
-- noVNC human takeover
-- approvals + audit trails
-
-Best demo: log into Outlook once, save the auth profile, reopen a fresh logged-in session later.
-
-Repo: https://github.com/LvcidPsyche/auto-browser
-```

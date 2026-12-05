@@ -57,6 +57,15 @@ All notable changes to auto-browser are documented here.
   and 308 through.
 - The stealth user-agent pool claims Chrome 159 and 158, and Edge 159, to match the Chromium 159 browser-node ships.
   It claimed Chrome 156 and 155, and Edge 156.
+- A saved auth profile's `platform` label is no longer set for one of the four sites it recognised: a profile saved from
+  that site now has `"platform": null`. Profiles saved earlier keep the label they were saved with.
+
+### Removed
+
+- Ten page-script constants of `app.browser_scripts` that no application code has used since 1.0.5. Only code that reads
+  them from that module is affected.
+- One `app.state` name kept for old extensions: an old extension that reads it gets `AttributeError` where it got
+  `None`.
 
 ### Upgrade notes
 
@@ -7798,7 +7807,7 @@ shared session links, auth-profile exports, and remote witness sinks.
 - Fixed operator-identity audit attribution sharing a single mutable `OperatorIdentity` instance as a `ContextVar` default across all request contexts. The default is now `None` and `get_current_operator()` mints a fresh anonymous identity when no operator is set.
 
 ### Removed
-- Removed the extracted social (YouTube/Instagram/Reddit/X) clients and the Veo3/viral-research integration, along with their unit tests and the now-empty packaging exclude. They were already unwired from routes, tools, the orchestrator, and startup, and excluded from the wheel build; the guard tests that assert those routes/tools stay unshipped are retained.
+- Removed the extracted social clients and the Veo3/viral-research integration, along with their unit tests and the now-empty packaging exclude. They were already unwired from routes, tools, the orchestrator, and startup, and excluded from the wheel build; the guard tests that assert those routes/tools stay unshipped are retained.
 
 ### Changed
 - Bumped controller, client, LangChain integration, and browser-node package metadata to `1.1.3`, and refreshed release-facing version strings in the dashboard badge, webhook user-agent, README highlights, launch notes, and good-first-issue docs.

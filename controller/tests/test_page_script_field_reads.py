@@ -108,10 +108,6 @@ ALLOWED = [
     # The raw CDP element read's inline handlers: the names of a node's attributes that start with `on`.
     ("cdp/passthrough.py", "listeners", "const attrs = el.attributes;", 1),
     ("cdp/passthrough.py", "listeners", "if (attrs[i].name.startsWith('on')) events.push(attrs[i].name.slice(2));", 1),
-    # The social actions' buttons, found by their own selectors: a button's label, no field's.
-    ("browser_scripts.py", "social", "label: (el.getAttribute('aria-label') || el.innerText || '').trim().slice(0, 80),", 3),
-    ("browser_scripts.py", "social", "label: (el.innerText || el.getAttribute('aria-label') || '').trim().slice(0, 80),", 2),
-    ("browser_scripts.py", "social", "const text = (el.innerText || el.getAttribute('aria-label') || '').toLowerCase();", 2),
     # find_elements' class of an element, shown as it is, which decides nothing.
     ("browser_scripts.py", "class", "class: (typeof el.className === 'string' ? el.className : el.getAttribute('class')) || null,", 1),
     # A bot challenge's frames, found by the address they load.
