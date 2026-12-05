@@ -20,6 +20,13 @@ It is not for:
 - stealth/evasion work
 - unauthorized scraping or account access
 
+The controller works on whatever page its user opens, and it has no per-site automation: no page script, selector or
+flow written to operate one particular website or app. Page scripts find elements by standard HTML and ARIA attributes
+and the controller's own markers. They do not select by a site's own markup (`data-*` attributes, class names, or
+fragments of attribute values); the one-time-code field finder is the one exception.
+`controller/tests/test_page_script_selectors.py` enforces the parts of this that a test can see. Release files and
+images are published only by the release workflows, never by hand.
+
 ## Development setup
 
 ```bash
