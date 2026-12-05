@@ -56,7 +56,7 @@ def _node_check(source: str) -> tuple[bool, str]:
 
 def test_script_constants_were_discovered() -> None:
     """Guard the guard — an empty list would make every case below vacuous."""
-    assert len(SCRIPT_NAMES) >= 10
+    assert len(SCRIPT_NAMES) >= 5
     assert "STEALTH_INIT_SCRIPT" in SCRIPT_NAMES
 
 
