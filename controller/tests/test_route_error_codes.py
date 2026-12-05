@@ -34,6 +34,7 @@ from app.browser.services.session_creation import SessionLimitError
 from app.browser_manager import BrowserManager
 from app.config import Settings
 from app.models import ApprovalRecord, BrowserActionDecision
+from app.proxy_personas import PROXY_PERSONA_SERVER_NOT_ALLOWED, ProxyPersonaServerNotAllowedError
 from app.routes._utils import HIDDEN_CAUSE_FRAMES, OFF_LIST_PAGE_DETAIL, OFF_LIST_TAB_DETAIL, typed_route_errors
 from app.routes.operations import CRON_TRIGGER_RUN_REFUSED_DETAIL, create_operations_router
 
@@ -779,10 +780,17 @@ PERSONA_BODY = {"name": "us-east", "server": "http://proxy.example:8080"}
     [
         (PermissionError("proxy persona 'us-east' belongs to another operator"), 409, "Conflict"),
         (PermissionError(errno.EACCES, "Permission denied", "/data/personas.json"), 403, "Not permitted"),
+        (ProxyPersonaServerNotAllowedError(), 403, PROXY_PERSONA_SERVER_NOT_ALLOWED),
         (ValueError("persona server is required"), 400, "Invalid request"),
         (RuntimeError("No PROXY_PERSONA_FILE configured"), 400, "Invalid request"),
     ],
-    ids=["another operator's", "the OS refuses the file", "a ValueError", "no file configured"],
+    ids=[
+        "another operator's",
+        "the OS refuses the file",
+        "a server outside ALLOWED_PROXY_HOSTS",
+        "a ValueError",
+        "no file configured",
+    ],
 )
 def test_a_proxy_persona_that_is_not_saved_leaves_the_cause_in_the_log(
     client: TestClient, caplog: pytest.LogCaptureFixture, error: Exception, status: int, detail: str

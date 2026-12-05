@@ -171,7 +171,8 @@ def test_a_failed_write_leaves_no_temp_file_and_the_old_content(tmp_path: Path) 
 def test_proxy_persona_file_is_private(tmp_path: Path, chmods) -> None:
     path = tmp_path / "proxy-personas.json"
 
-    ProxyPersonaStore(path).set_persona("us", server="http://proxy.example:8080", username="u", password="hunter2")
+    store = ProxyPersonaStore(path, allowed_proxy_hosts="proxy.example:8080")
+    store.set_persona("us", server="http://proxy.example:8080", username="u", password="hunter2")
 
     assert_private(chmods, path)
 

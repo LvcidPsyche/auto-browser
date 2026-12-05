@@ -452,9 +452,10 @@ class Settings(BaseSettings):
     default_proxy_server: str | None = Field(None, alias="DEFAULT_PROXY_SERVER", repr=False)
     default_proxy_username: str | None = Field(None, alias="DEFAULT_PROXY_USERNAME")
     default_proxy_password: str | None = Field(None, alias="DEFAULT_PROXY_PASSWORD", repr=False)
-    # Comma-separated explicit proxy_server targets allowed on POST /sessions (empty = refuse all explicit
-    # proxy_server overrides; operator DEFAULT_PROXY_SERVER and proxy_persona entries still work). Entries may
-    # be exact scheme://host[:port], host:port, or host (no wildcards).
+    # Comma-separated explicit proxy_server targets allowed on POST /sessions, and for a persona saved through
+    # POST /proxy-personas or browser.create_proxy_persona (empty = refuse all explicit proxy_server overrides and
+    # every such persona; operator DEFAULT_PROXY_SERVER and the operator's own PROXY_PERSONA_FILE entries still work).
+    # Entries may be exact scheme://host[:port], host:port, or host (no wildcards).
     allowed_proxy_hosts: str = Field("", alias="ALLOWED_PROXY_HOSTS")
 
     # Proxy personas — path to JSON file mapping name → {server, username, password}

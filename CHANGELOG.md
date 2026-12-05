@@ -86,10 +86,16 @@ All notable changes to auto-browser are documented here.
   Operators who pass explicit `proxy_server` values on `POST /sessions` must list allowed targets in
   `ALLOWED_PROXY_HOSTS` (exact `scheme://host[:port]`, `host:port`, or `host`, comma-separated; no wildcards;
   `http`, `https`, and `socks5` schemes only—`socks5h` is refused because Chromium ignores it and routes direct).
-  MCP callers should select an operator-configured `proxy_persona` instead. Multi-operator deployments that enable
-  `PROXY_PERSONA_FILE` should also set `API_ADMIN_OPERATORS` so non-admin callers cannot create personas pointing
-  outside `ALLOWED_PROXY_HOSTS`. Operator-configured `DEFAULT_PROXY_SERVER` and `proxy_persona` entries keep
-  working without `ALLOWED_PROXY_HOSTS`.
+  MCP callers should select an operator-configured `proxy_persona` instead. A persona saved (created or updated)
+  through the API or MCP (`POST /proxy-personas`, `browser.create_proxy_persona`) is held to `ALLOWED_PROXY_HOSTS`
+  too. A save is refused (403, or a tool error) when its server is not listed, and also when the server carries a
+  username and password or uses `socks5h`, even if its host is listed. A save that passes is stored as its canonical
+  `scheme://host:port` and marked `"saved_through": "api"` in `PROXY_PERSONA_FILE`. Updating a hand-written persona
+  through the API, to rotate its password for example, therefore needs its server listed. A marked persona is checked
+  again each time a session uses it, so removing its host from `ALLOWED_PROXY_HOSTS` stops it (403, or a tool error).
+  `DEFAULT_PROXY_SERVER` and personas the operator writes in `PROXY_PERSONA_FILE` keep working without
+  `ALLOWED_PROXY_HOSTS`. Personas saved through the API or MCP before 1.19.1 carry no mark and are treated as
+  hand-written, so review `PROXY_PERSONA_FILE` after upgrading and remove any whose server you did not mean to allow.
 
 ### Fixed
 
@@ -139,7 +145,11 @@ All notable changes to auto-browser are documented here.
   whitespace/control chars, and unsupported `socks5h`, forwards only the canonicalized `scheme://host:port` to
   Playwright, binds credentials strictly to their proxy source, strips `proxy_server`/`proxy_username`/`proxy_password`
   from MCP `browser.create_session` (retaining `proxy_persona`), strips embedded credentials from persona API
-  summaries, and records credential-free `proxy_target` in `session_created` audit and witness metadata.
+  summaries, and records credential-free `proxy_target` in `session_created` audit and witness metadata. A persona
+  saved through `POST /proxy-personas` or MCP `browser.create_proxy_persona` (in the `full` profile), which could
+  still point a `proxy_persona` session at such a URL, now passes the same check when it is saved and again each time
+  a session uses it, while personas written in `PROXY_PERSONA_FILE` by hand are not checked, and persona summaries
+  also strip credentials from a server written without a scheme (`user:pass@host:port`).
 - **`GET /share/{token}/observe` now strips authority credentials, query strings, and fragments from the returned
   URL.** Before, shared view polls returned raw `session.page.url`, exposing OAuth query parameters (including
   percent-encoded names) and `#access_token=...` fragments to unauthenticated share link viewers. The route now

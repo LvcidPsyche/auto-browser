@@ -14,6 +14,7 @@ from ..browser.services.auth_profiles import UncheckedAuthProfileError
 from ..browser.services.session_creation import SessionLimitError
 from ..cron_service import CronJobDisabledError, WebhookKeyRefusedError, job_not_found_text
 from ..models import ApprovalDecisionRequest
+from ..proxy_personas import PROXY_PERSONA_SERVER_NOT_ALLOWED, ProxyPersonaServerNotAllowedError
 from ..tool_inputs import CreateCronJobInput, CreateProxyPersonaInput, CronJobIdInput, TriggerCronJobInput
 from ..utils import capped_for_log, error_text, quoted_for_log
 from ._utils import (
@@ -165,6 +166,9 @@ def create_operations_router(
                         password=payload.password,
                         description=payload.description,
                     )
+            except ProxyPersonaServerNotAllowedError as cause:  # a policy refusal, as POST /sessions answers it
+                log_hidden_cause(logger, 403, cause, message, payload.name)
+                raise HTTPException(status_code=403, detail=PROXY_PERSONA_SERVER_NOT_ALLOWED) from None
             except RuntimeError as cause:  # no PROXY_PERSONA_FILE to save to
                 log_hidden_cause(logger, 400, cause, message, payload.name)
                 raise HTTPException(status_code=400, detail="Invalid request") from None

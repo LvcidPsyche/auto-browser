@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,9 +12,12 @@ from unittest.mock import AsyncMock, MagicMock
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.app_factory import ControllerServices, build_controller_services
 from app.browser_manager import BrowserManager
 from app.config import Settings
-from app.models import McpToolCallRequest
+from app.models import McpToolCallRequest, McpToolCallResponse
+from app.proxy_personas import ProxyPersonaStore
+from app.routes.operations import create_operations_router
 from app.routes.sessions import create_sessions_router
 from app.tool_gateway import McpToolGateway
 
@@ -51,9 +55,9 @@ class FakeBrowser:
         self.new_context = AsyncMock(return_value=context)
 
 
-def _make_manager(tmp: str, **overrides: object) -> tuple[BrowserManager, FakeBrowser]:
+def _test_settings(tmp: str, **overrides: object) -> Settings:
     overrides.setdefault("max_sessions", 10)
-    settings = Settings(
+    return Settings(
         _env_file=None,
         artifact_root=str(Path(tmp) / "artifacts"),
         auth_root=str(Path(tmp) / "auth"),
@@ -63,7 +67,22 @@ def _make_manager(tmp: str, **overrides: object) -> tuple[BrowserManager, FakeBr
         network_inspector_enabled=False,
         **overrides,
     )
-    manager = BrowserManager(settings)
+
+
+def _make_manager(tmp: str, **overrides: object) -> tuple[BrowserManager, FakeBrowser]:
+    manager = BrowserManager(_test_settings(tmp, **overrides))
+    return manager, _stub_browser(manager)
+
+
+def _make_services(tmp: str, **overrides: object) -> tuple[ControllerServices, FakeBrowser]:
+    """The controller's services wired as app_factory wires them, with a persona file of their own and every MCP tool."""
+    overrides.setdefault("proxy_persona_file", str(Path(tmp) / "personas.json"))
+    overrides.setdefault("mcp_tool_profile", "full")
+    services = build_controller_services(_test_settings(tmp, **overrides), version="test")
+    return services, _stub_browser(services.manager)
+
+
+def _stub_browser(manager: BrowserManager) -> FakeBrowser:
     page = FakePage()
     context = FakeContext(page)
     browser = FakeBrowser(context)
@@ -74,7 +93,7 @@ def _make_manager(tmp: str, **overrides: object) -> tuple[BrowserManager, FakeBr
     manager._maybe_provision_session_tunnel = AsyncMock()  # type: ignore[method-assign]
     manager.witness_bridge.record_session_receipt = AsyncMock()  # type: ignore[method-assign]
     manager.audit = SimpleNamespace(append=AsyncMock())  # type: ignore[assignment]
-    return manager, browser
+    return browser
 
 
 class ProxyServerAllowlistTests(unittest.IsolatedAsyncioTestCase):
@@ -249,8 +268,6 @@ class ProxyServerAllowlistTests(unittest.IsolatedAsyncioTestCase):
             await manager.create_session(request_proxy_server="http://169.254.169.254:80")
 
     def test_proxy_persona_summary_strips_embedded_credentials(self) -> None:
-        from app.proxy_personas import ProxyPersonaStore
-
         summary = ProxyPersonaStore._summary(
             "legacy",
             {"server": "http://legacy-user:legacy-pass@proxy.example.com:8080", "username": None, "password": None},
@@ -297,3 +314,221 @@ class ProxyServerAllowlistTests(unittest.IsolatedAsyncioTestCase):
         client = TestClient(app, base_url="http://127.0.0.1")
         response = client.post("/sessions", json={"proxy_server": "http://169.254.169.254:80"})
         self.assertEqual(response.status_code, 403)
+
+
+ALLOWED_PROXY = "http://proxy.example.com:8080"
+METADATA_PROXY = "http://169.254.169.254:80"
+OTHER_PROXY = "http://other.example.com:3128"
+
+
+class RuntimePersonaAllowlistTests(unittest.IsolatedAsyncioTestCase):
+    """A persona created through MCP or REST is held to ALLOWED_PROXY_HOSTS, as an explicit proxy_server is; one the
+    operator wrote in PROXY_PERSONA_FILE is not. Before, a full-profile agent saved a persona for any server and
+    opened a session through it."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.personas = Path(self._tmp.name) / "personas.json"
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _stored(self) -> dict:
+        return json.loads(self.personas.read_text(encoding="utf-8")) if self.personas.exists() else {}
+
+    @staticmethod
+    async def _tool(services: ControllerServices, name: str, arguments: dict) -> McpToolCallResponse:
+        return await services.tool_gateway.call_tool(McpToolCallRequest(name=name, arguments=arguments))
+
+    @staticmethod
+    def _rest(services: ControllerServices) -> TestClient:
+        app = FastAPI()
+        app.include_router(
+            create_operations_router(
+                manager=services.manager, proxy_store=services.proxy_store, cron_service=services.cron_service
+            )
+        )
+        app.include_router(create_sessions_router(manager=services.manager))
+        return TestClient(app, base_url="http://127.0.0.1")
+
+    async def test_mcp_persona_outside_allowlist_is_refused_and_no_session_reaches_it(self) -> None:
+        services, browser = _make_services(self._tmp.name, allowed_proxy_hosts=ALLOWED_PROXY)
+
+        created = await self._tool(services, "browser.create_proxy_persona", {"name": "p", "server": METADATA_PROXY})
+        session = await self._tool(services, "browser.create_session", {"proxy_persona": "p"})
+
+        self.assertTrue(created.isError, created.content)
+        self.assertEqual(created.structuredContent["code"], "not_permitted")
+        self.assertIn("ALLOWED_PROXY_HOSTS", created.structuredContent["error"])
+        self.assertEqual(self._stored(), {})
+        self.assertTrue(session.isError, session.content)
+        browser.new_context.assert_not_awaited()
+
+    async def test_mcp_persona_inside_allowlist_is_saved_and_its_session_uses_it(self) -> None:
+        services, browser = _make_services(self._tmp.name, allowed_proxy_hosts=ALLOWED_PROXY)
+
+        created = await self._tool(
+            services,
+            "browser.create_proxy_persona",
+            {"name": "p", "server": ALLOWED_PROXY, "username": "pu", "password": "pp"},
+        )
+        session = await self._tool(services, "browser.create_session", {"proxy_persona": "p"})
+
+        self.assertFalse(created.isError, created.content)
+        self.assertFalse(session.isError, session.content)
+        self.assertEqual(
+            browser.new_context.await_args.kwargs["proxy"],
+            {"server": ALLOWED_PROXY, "username": "pu", "password": "pp"},
+        )
+
+    async def test_runtime_persona_is_saved_in_the_canonical_form_the_check_passed(self) -> None:
+        services, _ = _make_services(self._tmp.name, allowed_proxy_hosts=ALLOWED_PROXY)
+
+        created = await self._tool(
+            services, "browser.create_proxy_persona", {"name": "p", "server": "http://PROXY.EXAMPLE.COM.:8080/"}
+        )
+
+        self.assertFalse(created.isError, created.content)
+        self.assertEqual(self._stored()["p"]["server"], ALLOWED_PROXY)
+
+    async def test_runtime_persona_refused_in_every_form_the_check_refuses(self) -> None:
+        # A host:port entry matches any proxy scheme on that port; socks5h is still refused (Chromium routes it direct).
+        services, _ = _make_services(self._tmp.name, allowed_proxy_hosts="proxy.example.com:8080")
+
+        for server in ("socks5h://proxy.example.com:8080", "http://[::ffff:169.254.169.254]:80"):
+            with self.subTest(server=server):
+                created = await self._tool(services, "browser.create_proxy_persona", {"name": "p", "server": server})
+                self.assertTrue(created.isError, created.content)
+        self.assertEqual(self._stored(), {})
+
+    async def test_mcp_cannot_repoint_a_file_persona_outside_allowlist(self) -> None:
+        self.personas.write_text(json.dumps({"east": {"server": "http://10.0.0.5:3128"}}), encoding="utf-8")
+        before = self.personas.read_bytes()
+        services, _ = _make_services(self._tmp.name, allowed_proxy_hosts=ALLOWED_PROXY)
+
+        created = await self._tool(services, "browser.create_proxy_persona", {"name": "east", "server": METADATA_PROXY})
+
+        self.assertTrue(created.isError, created.content)
+        self.assertEqual(self.personas.read_bytes(), before)
+
+    def test_rest_persona_outside_allowlist_is_refused_with_403(self) -> None:
+        services, _ = _make_services(self._tmp.name, allowed_proxy_hosts=ALLOWED_PROXY)
+
+        response = self._rest(services).post("/proxy-personas", json={"name": "p", "server": METADATA_PROXY})
+
+        self.assertEqual(response.status_code, 403, response.text)
+        self.assertIn("ALLOWED_PROXY_HOSTS", response.json()["detail"])
+        self.assertEqual(self._stored(), {})
+
+    def test_rest_persona_inside_allowlist_is_saved_and_its_session_uses_it(self) -> None:
+        services, browser = _make_services(self._tmp.name, allowed_proxy_hosts=ALLOWED_PROXY)
+        client = self._rest(services)
+
+        created = client.post("/proxy-personas", json={"name": "p", "server": ALLOWED_PROXY})
+        session = client.post("/sessions", json={"proxy_persona": "p"})
+
+        self.assertEqual(created.status_code, 200, created.text)
+        self.assertEqual(session.status_code, 200, session.text)
+        self.assertEqual(browser.new_context.await_args.kwargs["proxy"], {"server": ALLOWED_PROXY})
+
+    async def test_default_empty_allowlist_refuses_every_runtime_persona(self) -> None:
+        services, _ = _make_services(self._tmp.name)
+        client = self._rest(services)
+
+        for server in (ALLOWED_PROXY, "socks5://proxy.example.com:1080", METADATA_PROXY):
+            with self.subTest(server=server):
+                created = await self._tool(services, "browser.create_proxy_persona", {"name": "p", "server": server})
+                self.assertTrue(created.isError, created.content)
+                self.assertEqual(client.post("/proxy-personas", json={"name": "p", "server": server}).status_code, 403)
+        self.assertEqual(self._stored(), {})
+
+    async def test_file_persona_outside_allowlist_keeps_working(self) -> None:
+        persona = {"server": "http://10.0.0.5:3128", "username": "fu", "password": "fp"}
+        self.personas.write_text(json.dumps({"east": persona}), encoding="utf-8")
+
+        for allowed in ("", OTHER_PROXY):  # ALLOWED_PROXY_HOSTS empty, then listing another proxy
+            with self.subTest(allowed=allowed):
+                services, browser = _make_services(self._tmp.name, allowed_proxy_hosts=allowed)
+                session = await self._tool(services, "browser.create_session", {"proxy_persona": "east"})
+                self.assertFalse(session.isError, session.content)
+                self.assertEqual(browser.new_context.await_args.kwargs["proxy"], persona)
+
+                services, browser = _make_services(self._tmp.name, allowed_proxy_hosts=allowed)
+                session = self._rest(services).post("/sessions", json={"proxy_persona": "east"})
+                self.assertEqual(session.status_code, 200, session.text)
+                self.assertEqual(browser.new_context.await_args.kwargs["proxy"], persona)
+
+    async def test_mcp_session_refused_once_the_persona_host_is_taken_off_the_list(self) -> None:
+        services, _ = _make_services(self._tmp.name, allowed_proxy_hosts=ALLOWED_PROXY)
+        created = await self._tool(services, "browser.create_proxy_persona", {"name": "p", "server": ALLOWED_PROXY})
+        self.assertFalse(created.isError, created.content)
+        # The controller restarted with the persona's host taken off ALLOWED_PROXY_HOSTS.
+        restarted, browser = _make_services(self._tmp.name, allowed_proxy_hosts=OTHER_PROXY)
+
+        session = await self._tool(restarted, "browser.create_session", {"proxy_persona": "p"})
+
+        self.assertTrue(session.isError, session.content)
+        self.assertEqual(session.structuredContent["code"], "not_permitted")
+        self.assertIn("ALLOWED_PROXY_HOSTS", session.structuredContent["error"])
+        browser.new_context.assert_not_awaited()
+
+    def test_rest_session_refused_once_the_persona_host_is_taken_off_the_list(self) -> None:
+        services, _ = _make_services(self._tmp.name, allowed_proxy_hosts=ALLOWED_PROXY)
+        created = self._rest(services).post("/proxy-personas", json={"name": "p", "server": ALLOWED_PROXY})
+        self.assertEqual(created.status_code, 200, created.text)
+        # The controller restarted with the persona's host taken off ALLOWED_PROXY_HOSTS.
+        restarted, browser = _make_services(self._tmp.name, allowed_proxy_hosts=OTHER_PROXY)
+
+        session = self._rest(restarted).post("/sessions", json={"proxy_persona": "p"})
+
+        self.assertEqual(session.status_code, 403, session.text)
+        browser.new_context.assert_not_awaited()
+
+    async def test_api_update_of_a_hand_written_persona_marks_it_and_holds_it_to_the_list(self) -> None:
+        self.personas.write_text(json.dumps({"east": {"server": ALLOWED_PROXY, "password": "old"}}), encoding="utf-8")
+        services, _ = _make_services(self._tmp.name, allowed_proxy_hosts=ALLOWED_PROXY)
+
+        updated = await self._tool(
+            services, "browser.create_proxy_persona", {"name": "east", "server": ALLOWED_PROXY, "password": "rotated"}
+        )
+
+        self.assertFalse(updated.isError, updated.content)
+        self.assertEqual(self._stored()["east"]["saved_through"], "api")
+        restarted, browser = _make_services(self._tmp.name, allowed_proxy_hosts=OTHER_PROXY)
+        session = await self._tool(restarted, "browser.create_session", {"proxy_persona": "east"})
+        self.assertTrue(session.isError, session.content)
+        browser.new_context.assert_not_awaited()
+
+    def test_summary_leaves_an_entry_that_already_starts_with_two_slashes_readable(self) -> None:
+        summary = ProxyPersonaStore._summary(
+            "slashes", {"server": "//legacy-user:legacy-pass@proxy.example.com:8080", "password": None}
+        )
+
+        self.assertEqual(summary["server"], "//proxy.example.com:8080")
+        self.assertTrue(summary["has_password"])
+        self.assertNotIn("legacy-pass", str(summary))
+
+    def test_summary_has_password_only_when_credentials_were_found(self) -> None:
+        for server in ("http://proxy.example.com:8080/path@x", "http://proxy.example.com:8080/?to=a@b"):
+            with self.subTest(server=server):
+                summary = ProxyPersonaStore._summary("at", {"server": server, "password": None})
+                self.assertFalse(summary["has_password"])
+                # Withheld all the same: an "@" outside what urlsplit took as credentials is not shown.
+                self.assertEqual(summary["server"], "[invalid proxy server]")
+
+    def test_summary_strips_credentials_from_a_scheme_less_file_entry(self) -> None:
+        server = "legacy-user:legacy-pass@proxy.example.com:8080"
+        self.personas.write_text(json.dumps({"legacy": {"server": server}}), encoding="utf-8")
+        store = ProxyPersonaStore(self.personas)
+
+        for summary in (store.list_personas()[0], store.get_persona("legacy")):
+            with self.subTest(summary=summary["name"]):
+                self.assertEqual(summary["server"], "proxy.example.com:8080")
+                self.assertTrue(summary["has_password"])
+                self.assertNotIn("legacy-user", str(summary))
+                self.assertNotIn("legacy-pass", str(summary))
+
+        # Wherever urlsplit does not find the credentials around an "@", the server is not shown at all.
+        odd = ProxyPersonaStore._summary("odd", {"server": "http:/legacy-user:legacy-pass@proxy.example.com:8080"})
+        self.assertEqual(odd["server"], "[invalid proxy server]")
+        self.assertNotIn("legacy-pass", str(odd))
