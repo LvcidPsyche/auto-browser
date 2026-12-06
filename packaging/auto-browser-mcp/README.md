@@ -28,4 +28,4 @@ A bridge older than the one that added `--token-file` ignores `AUTO_BROWSER_TOKE
 
 See the [Auto Browser repository](https://github.com/LvcidPsyche/auto-browser) for the full server, docs, and examples.
 
-Use it only on accounts and data you are authorized to use, for workflows the site's terms permit: [responsible use](https://github.com/LvcidPsyche/auto-browser/blob/main/docs/responsible-use.md).
+Use Auto Browser only on accounts and data you are authorized to use, for workflows the site's terms permit: [responsible use](https://github.com/LvcidPsyche/auto-browser/blob/main/docs/responsible-use.md).

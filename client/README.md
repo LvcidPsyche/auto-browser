@@ -77,5 +77,5 @@ metapackage).
 The server itself is Docker-first — see the
 [Auto Browser repository](https://github.com/LvcidPsyche/auto-browser) to run it.
 
-Use it only on accounts and data you are authorized to use, for workflows the site's terms permit:
+Use Auto Browser only on accounts and data you are authorized to use, for workflows the site's terms permit:
 [responsible use](https://github.com/LvcidPsyche/auto-browser/blob/main/docs/responsible-use.md).

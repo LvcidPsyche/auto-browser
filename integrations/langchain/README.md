@@ -61,5 +61,5 @@ Full walkthroughs:
 [LangChain / LangGraph](https://github.com/LvcidPsyche/auto-browser/blob/main/examples/langchain-integration.md) ·
 [CrewAI](https://github.com/LvcidPsyche/auto-browser/blob/main/examples/crewai-integration.md)
 
-Use it only on accounts and data you are authorized to use, for workflows the site's terms permit:
+Use Auto Browser only on accounts and data you are authorized to use, for workflows the site's terms permit:
 [responsible use](https://github.com/LvcidPsyche/auto-browser/blob/main/docs/responsible-use.md).

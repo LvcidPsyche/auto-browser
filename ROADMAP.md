@@ -74,7 +74,7 @@ This is the near-term direction for Auto Browser.
 
 ## Later
 
-- richer workflow recipes
+- richer site-agnostic workflow recipes
 - hosted control plane
 - enterprise deployment support
 - stronger remote access ergonomics

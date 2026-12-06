@@ -12,7 +12,7 @@ assignees: ""
 
 ## Repro steps
 
-<!-- Reproduce on a local page or a site whose terms permit automation, not on a third-party platform that forbids it: https://github.com/LvcidPsyche/auto-browser/blob/main/docs/responsible-use.md -->
+<!-- Reproduce on a local page, example.com, or a site whose terms permit automation: https://github.com/LvcidPsyche/auto-browser/blob/main/docs/responsible-use.md -->
 
 1.
 2.
