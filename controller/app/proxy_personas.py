@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -61,6 +62,9 @@ from .session_ownership import may_use, verified_operator
 from .utils import PRIVATE_FILE_MODE, atomic_write_text, error_text_for_log, quoted_for_log
 
 logger = logging.getLogger(__name__)
+
+# A scheme as RFC 3986 writes one, followed by "://", at the start of a server: a "://" later on (in a query) is none.
+_SCHEME_PREFIX = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
 
 
 PROXY_PERSONA_FILE_UNREADABLE = (
@@ -117,6 +121,24 @@ class ProxyPersonaServerNotAllowedError(PermissionError):
 
     def __init__(self, *_args: object) -> None:
         super().__init__(PROXY_PERSONA_SERVER_NOT_ALLOWED)
+
+
+PROXY_PERSONA_SERVER_INVALID = (
+    "a proxy persona saved through the API or MCP has a server that is not a valid proxy URL; save it again, or fix "
+    "it in PROXY_PERSONA_FILE"
+)
+
+
+class ProxyPersonaServerInvalidError(PermissionError):
+    """resolve_proxy refused an entry saved through the API whose server the proxy URL check cannot parse (a hand edit).
+
+    The check's own message can quote the host, and the entry can hold credentials, so the message is fixed and the
+    cause is dropped: neither reaches the caller or a log. A PermissionError, so the session is refused as for a server
+    ALLOWED_PROXY_HOSTS no longer lists.
+    """
+
+    def __init__(self, *_args: object) -> None:
+        super().__init__(PROXY_PERSONA_SERVER_INVALID)
 
 
 # The key and value set_persona writes on every entry it saves: the mark of a server a caller chose.
@@ -249,12 +271,12 @@ class ProxyPersonaStore:
         raw_server = str(persona.get("server", ""))
         display_server = raw_server
         has_embedded_password = False
-        # Without "://" or a leading "//" (a file entry "user:pass@host:port"), urlsplit reads "user" as the scheme and
-        # finds no netloc, which showed the credentials whole, so such a server is read as a netloc.
-        prefixed = "://" not in raw_server and not raw_server.startswith("//")
+        # Without a scheme or "//" at its start (a file entry "user:pass@host:port"), urlsplit reads "user" as the
+        # scheme and finds no netloc, which showed the credentials whole, so such a server is read as a netloc.
+        prefixed = not _SCHEME_PREFIX.match(raw_server) and not raw_server.startswith("//")
         try:
             parts = urlsplit(f"//{raw_server}" if prefixed else raw_server)
-            has_embedded_password = parts.password is not None
+            has_embedded_password = bool(parts.password)  # "user:@host" holds no password
             port = parts.port
             if parts.username is not None or has_embedded_password or "@" in parts.netloc:
                 host = parts.hostname or ""
@@ -390,7 +412,11 @@ class ProxyPersonaStore:
         server = persona["server"]
         if persona.get(SAVED_THROUGH_KEY) == SAVED_THROUGH_API:
             # Checked at each use as at its save, so a host taken off ALLOWED_PROXY_HOSTS stops the personas saved for it.
-            server = self._allowed_server(server)
+            try:
+                server = self._allowed_server(server)
+            except ValueError:
+                # A hand edit the check cannot parse: its message can quote the host, beside the entry's credentials.
+                raise ProxyPersonaServerInvalidError() from None
         result: dict[str, Any] = {"server": server}
         if persona.get("username"):
             result["username"] = persona["username"]
