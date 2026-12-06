@@ -4,6 +4,24 @@ All notable changes to auto-browser are documented here.
 
 ## [Unreleased]
 
+The client, LangChain and MCP bridge packages change only in their READMEs and, for the client, a module docstring.
+
+### Documentation
+
+- **`docs/responsible-use.md` is the project's one statement of responsible use.** Run Auto Browser only on accounts
+  and data you are authorized to use, for workflows the site's terms permit, and stop when a site revokes permission
+  or blocks the workflow. The project accepts no site-specific playbooks, selectors or login flows and no features
+  meant to evade a site's protections. Maintainers and contributors build, test and demo against local fixture pages,
+  not third-party platforms whose terms forbid automation. A platform or rights holder reaches the maintainers
+  privately through the channel in `SECURITY.md`. The README, `CONTRIBUTING.md`, `AGENTS.md`, the pull request and
+  issue templates, and the three package READMEs link to it.
+- **The login-and-save-profile walkthrough signs in to a local demo page.** `examples/fixtures/login.html`, served
+  from the `browser-node` container, takes the place of a live third-party sign-in page, and the steps (human takeover
+  to sign in, save the auth profile, reuse it) are unchanged apart from a step that closes the first session, which the
+  default `MAX_SESSIONS=1` needs. The examples README and the launch-post drafts follow it, and the client's module
+  docstring navigates to `https://example.com`.
+- **The agent eval matrix drops `wikipedia-search-read`,** the one case that started on a third-party site.
+
 ## [1.19.1] — 2026-12-06
 
 A security release over 1.19.0. An explicit per-session `proxy_server` is refused unless `ALLOWED_PROXY_HOSTS` lists
