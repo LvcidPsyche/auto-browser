@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import logging
 import tempfile
 import unittest
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -319,6 +322,30 @@ class ProxyServerAllowlistTests(unittest.IsolatedAsyncioTestCase):
 ALLOWED_PROXY = "http://proxy.example.com:8080"
 METADATA_PROXY = "http://169.254.169.254:80"
 OTHER_PROXY = "http://other.example.com:3128"
+# What a hand-edited marked entry holds, none of which a refusal of it may show or log.
+LEAK_WORDS = ("leakuser", "leakpass", "leakhost", "ｌｅａｋｈｏｓｔ")
+
+
+@contextmanager
+def _every_log_line() -> Iterator[list[str]]:
+    """Every record any logger writes meanwhile, formatted with its traceback, as a handler on the root would."""
+    lines: list[str] = []
+
+    class _Collect(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            lines.append(self.format(record))
+
+    handler = _Collect(level=logging.DEBUG)
+    handler.setFormatter(logging.Formatter("%(name)s %(levelname)s %(message)s"))
+    root = logging.getLogger()
+    level = root.level
+    root.addHandler(handler)
+    root.setLevel(logging.DEBUG)
+    try:
+        yield lines
+    finally:
+        root.removeHandler(handler)
+        root.setLevel(level)
 
 
 class RuntimePersonaAllowlistTests(unittest.IsolatedAsyncioTestCase):
@@ -515,6 +542,50 @@ class RuntimePersonaAllowlistTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(summary["has_password"])
                 # Withheld all the same: an "@" outside what urlsplit took as credentials is not shown.
                 self.assertEqual(summary["server"], "[invalid proxy server]")
+
+    def test_summary_has_no_password_for_an_empty_embedded_one(self) -> None:
+        for server, shown in (
+            ("legacy-user:@proxy.example.com:8080", "proxy.example.com:8080"),
+            ("http://legacy-user:@proxy.example.com:8080", ALLOWED_PROXY),
+        ):
+            with self.subTest(server=server):
+                summary = ProxyPersonaStore._summary("empty", {"server": server, "password": None})
+                self.assertFalse(summary["has_password"])
+                self.assertEqual(summary["server"], shown)
+
+    def test_summary_reads_a_scheme_only_at_the_start_of_a_server(self) -> None:
+        # Scheme-less, with "://" in its query: read as a netloc all the same, so its credentials are found.
+        server = "legacy-user:legacy-pass@proxy.example.com:8080/?next=http://elsewhere.example"
+
+        summary = ProxyPersonaStore._summary("query", {"server": server, "password": None})
+
+        self.assertTrue(summary["has_password"])
+        self.assertNotIn("legacy-user", str(summary))
+        self.assertNotIn("legacy-pass", str(summary))
+
+    async def test_marked_entry_the_parser_refuses_is_refused_without_naming_its_server(self) -> None:
+        # Hand edits of entries saved through the API: a host the parser quotes in its message, and a port that does
+        # not parse, each beside credentials.
+        for server in (
+            "http://leakuser:leakpass@ｌｅａｋｈｏｓｔ.example:8080",
+            "http://leakuser:leakpass@leakhost.example:badport",
+        ):
+            with self.subTest(server=server):
+                persona = {"server": server, "saved_through": "api"}
+                self.personas.write_text(json.dumps({"p": persona}, ensure_ascii=False), encoding="utf-8")
+                services, browser = _make_services(self._tmp.name, allowed_proxy_hosts="leakhost.example")
+
+                with _every_log_line() as lines:
+                    session = await self._tool(services, "browser.create_session", {"proxy_persona": "p"})
+                    rest = self._rest(services).post("/sessions", json={"proxy_persona": "p"})
+
+                shown = "\n".join([session.content[0].text, json.dumps(session.structuredContent), rest.text, *lines])
+                for word in LEAK_WORDS:
+                    self.assertNotIn(word, shown)
+                self.assertTrue(session.isError, session.content)
+                self.assertEqual(session.structuredContent.get("code"), "not_permitted")
+                self.assertEqual(rest.status_code, 403, rest.text)
+                browser.new_context.assert_not_awaited()
 
     def test_summary_strips_credentials_from_a_scheme_less_file_entry(self) -> None:
         server = "legacy-user:legacy-pass@proxy.example.com:8080"

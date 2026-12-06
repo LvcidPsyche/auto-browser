@@ -87,15 +87,19 @@ All notable changes to auto-browser are documented here.
   `ALLOWED_PROXY_HOSTS` (exact `scheme://host[:port]`, `host:port`, or `host`, comma-separated; no wildcards;
   `http`, `https`, and `socks5` schemes only—`socks5h` is refused because Chromium ignores it and routes direct).
   MCP callers should select an operator-configured `proxy_persona` instead. A persona saved (created or updated)
-  through the API or MCP (`POST /proxy-personas`, `browser.create_proxy_persona`) is held to `ALLOWED_PROXY_HOSTS`
-  too. A save is refused (403, or a tool error) when its server is not listed, and also when the server carries a
-  username and password or uses `socks5h`, even if its host is listed. A save that passes is stored as its canonical
-  `scheme://host:port` and marked `"saved_through": "api"` in `PROXY_PERSONA_FILE`. Updating a hand-written persona
-  through the API, to rotate its password for example, therefore needs its server listed. A marked persona is checked
-  again each time a session uses it, so removing its host from `ALLOWED_PROXY_HOSTS` stops it (403, or a tool error).
-  `DEFAULT_PROXY_SERVER` and personas the operator writes in `PROXY_PERSONA_FILE` keep working without
-  `ALLOWED_PROXY_HOSTS`. Personas saved through the API or MCP before 1.19.1 carry no mark and are treated as
-  hand-written, so review `PROXY_PERSONA_FILE` after upgrading and remove any whose server you did not mean to allow.
+  through the API or MCP (`POST /proxy-personas`, `browser.create_proxy_persona`) is held to the rules of an explicit
+  `proxy_server` too. Its server must be a plain `scheme://host[:port]` (a trailing `/` is allowed): one that carries
+  a username and password, uses `socks5h`, or has a path, a query, a fragment or a port that does not parse is refused
+  as invalid (400, or a tool error) even when its host is listed, and one whose host is not in `ALLOWED_PROXY_HOSTS`
+  is refused with 403 (or a tool error). A save that passes is stored as its canonical `scheme://host:port` and marked
+  `"saved_through": "api"` in `PROXY_PERSONA_FILE`. Updating a hand-written persona through the API, to rotate its
+  password for example, therefore needs its server to pass both checks. A marked persona is checked again each time a
+  session uses it, so removing its host from `ALLOWED_PROXY_HOSTS` stops it, as does a hand edit that leaves it a
+  server the check cannot parse: the session is refused (403 on `POST /sessions` and fork, the cron webhook's answer
+  for a refused run, a tool error on MCP). `DEFAULT_PROXY_SERVER` and personas the operator writes in
+  `PROXY_PERSONA_FILE` keep working without `ALLOWED_PROXY_HOSTS`. Personas saved through the API or MCP before 1.19.1
+  carry no mark and are treated as hand-written, so review `PROXY_PERSONA_FILE` after upgrading and remove any whose
+  server you did not mean to allow.
 
 ### Fixed
 
