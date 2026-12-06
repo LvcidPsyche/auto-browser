@@ -80,7 +80,8 @@ All notable changes to auto-browser are documented here.
   whose field read as `secret` or `unread` now store only a keyed HMAC digest in the approval file store and SQLite
   (`PRAGMA secure_delete = ON`), keeping plaintext in memory only for 24 hours; pending or approved secret/unread
   approvals from before a controller restart or migration will require re-requesting approval via the existing
-  `PermissionError` message.
+  `PermissionError` message. An operator's rejection of such a `type` (or of a `sensitive` one) still stops an
+  agent's own approval of the same action after a restart, matched on everything but the text.
 - **Per-session `proxy_server` overrides are refused by default and removed from MCP `browser.create_session`.**
   Operators who pass explicit `proxy_server` values on `POST /sessions` must list allowed targets in
   `ALLOWED_PROXY_HOSTS` (exact `scheme://host[:port]`, `host:port`, or `host`, comma-separated; no wildcards;

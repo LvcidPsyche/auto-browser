@@ -89,6 +89,10 @@ KEPT_OVER_THE_FILE = frozenset({"executed", "rejected"})
 SENSITIVE_TEXT_PREFIX = "[sensitive text] hmac-sha256:"
 # How long the text of an undecided sensitive approval is kept in memory.
 SENSITIVE_TEXT_RETENTION = timedelta(hours=24)
+# What an operator's rejection whose text this process cannot compare is matched on (_operator_rejected).
+_UNBOUND_AND_TEXT = UNBOUND_FIELDS | {"text"}
+# A text as an approval keeps it digested (_stored_action): the HMAC of the text, in hex.
+_SENSITIVE_DIGEST = re.compile(re.escape(SENSITIVE_TEXT_PREFIX) + "([0-9a-f]{64})")
 # A tool call's stand-in text as the gateway writes it (McpToolGateway._governed_call_decision), and as an approval
 # keeps it (_keyed): the digest as an HMAC, after the id of the key it is under (_key_id).
 _PLAIN_STAND_IN = re.compile(r"(\S+) sha256:[0-9a-f]{64}")
@@ -196,6 +200,11 @@ class ApprovalStore:
         # worker or replica. The action asks again rather than matching an
         # unverifiable record.
         self._sensitive_text_key = secrets.token_bytes(32)
+        # The digests under that key of the records this process writes (_keep_own_digest), which alone it can tell a
+        # text by: one kept under another key, an earlier start's or another worker's, cannot be
+        # (_text_kept_under_another_key). One per text written; each retention pass, where records leave the store,
+        # keeps only those a record still holds.
+        self._own_text_digests: set[str] = set()
         # The key a tool call's stand-in digest is kept under (_keyed): the file store's DIGEST_KEY_FILE, the same
         # at every start, read at startup or at first use (_digest_key).
         self._tool_call_key: bytes | None = None
@@ -402,6 +411,7 @@ class ApprovalStore:
                     if digested == record.action:
                         continue
                     record.action = digested
+                    self._keep_own_digest(record)
                     try:
                         await self._write(record)
                     except Exception as exc:
@@ -520,13 +530,15 @@ class ApprovalStore:
                     )
                 return 0
             now = datetime.now(UTC)
-            past = [
-                record.id for record in await self._primary.list() if self._past_retention(record, now, open_sessions)
-            ]
+            records = await self._primary.list()
+            past = [record.id for record in records if self._past_retention(record, now, open_sessions)]
             # The files first: a record whose file stays keeps its SQLite record too, so the two agree.
             removed = await self.file_store.remove_many(past)
             if self.sqlite_store is not None:
                 await self.sqlite_store.remove_many(removed)
+            # A digest of this process's goes with the last record that held it (_own_text_digests).
+            gone = set(removed)
+            self._own_text_digests &= {self._stored_text_digest(record) for record in records if record.id not in gone}
         if not removed:
             return 0
         logger.info(
@@ -631,6 +643,7 @@ class ApprovalStore:
                     existing.field_read = read
                     existing.action = desired_action
                     existing.updated_at = self._later_than(existing.updated_at)
+                    self._keep_own_digest(existing)
                     await self._persist(existing)
                 if self._needs_held_text(existing) and action.text:
                     # Its digest matched, so this is the text it binds: held again from now, or an approval
@@ -661,6 +674,7 @@ class ApprovalStore:
                 # Off the event loop, as the gateway wrote them out: megabytes take a tenth of a second.
                 approval.arguments_sha256 = await asyncio.to_thread(_text_sha256, arguments)
                 await self.file_store.write_arguments(approval.id, arguments)
+            self._keep_own_digest(approval)
             await self._persist(approval)
             if self._needs_held_text(approval):
                 self._prune_sensitive_texts()
@@ -1131,7 +1145,16 @@ class ApprovalStore:
         return any(
             other.kind == approval.kind
             and other.decided_via != "agent"
-            and self._stored_records_match(other.action, approval.action)
+            and (
+                self._stored_records_match(other.action, approval.action)
+                # A text digested under an earlier start's key cannot be compared, and a rejection only ever
+                # restricts, so it matches on every other field: the agent's approval waits for an operator.
+                or (
+                    self._text_kept_under_another_key(other)
+                    and other.action.model_dump(exclude=_UNBOUND_AND_TEXT)
+                    == approval.action.model_dump(exclude=_UNBOUND_AND_TEXT)
+                )
+            )
             for other in await self.list(status="rejected", session_id=approval.session_id)
             # Controller scope is shared by every operator: only the same
             # requester's rejection counts, not another operator's.
@@ -1183,6 +1206,25 @@ class ApprovalStore:
             return action
         digest = hmac.new(self._sensitive_text_key, (action.text or "").encode("utf-8"), hashlib.sha256).hexdigest()
         return action.model_copy(update={"text": f"{SENSITIVE_TEXT_PREFIX}{digest}"})
+
+    def _stored_text_digest(self, record: ApprovalRecord) -> str | None:
+        """The digest ``record`` keeps its text as, or None where it keeps the text itself, whatever the text says."""
+        if not self._should_digest_action_text(record.action, record.field_read):
+            return None
+        stored = _SENSITIVE_DIGEST.fullmatch(record.action.text or "")
+        return stored.group(1) if stored else None
+
+    def _keep_own_digest(self, record: ApprovalRecord) -> None:
+        """Note the digest of a record about to be written with a text this process digested (_own_text_digests)."""
+        digest = self._stored_text_digest(record)
+        if digest is not None:
+            self._own_text_digests.add(digest)
+
+    def _text_kept_under_another_key(self, record: ApprovalRecord) -> bool:
+        """Whether ``record`` keeps its text as a digest made under another key than this process's
+        (_sensitive_text_key): an earlier start's, or another worker's. Which text it was made of cannot be told."""
+        digest = self._stored_text_digest(record)
+        return digest is not None and digest not in self._own_text_digests
 
     def _keyed(self, action: BrowserActionDecision) -> BrowserActionDecision:
         """``action`` with a tool call stand-in's plain digest (_PLAIN_STAND_IN) as an HMAC under _digest_key.
