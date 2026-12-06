@@ -73,6 +73,8 @@ make release-audit   # launch-prep audit; run before any release PR
   fragments of attribute values); the one-time-code field finder is the one exception.
   `controller/tests/test_page_script_selectors.py` enforces the parts of this that a test can see. Release files and
   images are published only by the release workflows, never by hand.
+- Build, test and reproduce against local fixture pages (`evals/fixtures/`), never a third-party platform whose terms
+  forbid automation: `docs/responsible-use.md`.
 - Security-sensitive changes (auth, isolation, witness receipts, PII scrubbing) follow `SECURITY.md`.
 
 ## Releases

@@ -52,6 +52,12 @@ Works with:
 - unauthorized scraping or account automation
 - deceptive identity shaping or bypass tooling
 
+## Responsible use
+
+Use Auto Browser only on accounts and data you are authorized to use, for workflows the site's terms permit, and stop
+when a site blocks the workflow. What the project accepts, how contributors test, and how a platform reaches the
+maintainers privately: [`docs/responsible-use.md`](./docs/responsible-use.md).
+
 ## What You Get
 
 | Browser Control | Operator Safety | Deployment and Integration |

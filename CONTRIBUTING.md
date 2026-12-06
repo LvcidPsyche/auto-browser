@@ -55,6 +55,8 @@ python3 -m pip install -e ./controller[dev] -c controller/constraints.txt
 
 Please:
 - keep diffs small
+- build, test and demo against local fixture pages, never a third-party platform whose terms forbid automation
+  (`docs/responsible-use.md`)
 - prefer obvious code over clever code
 - add or update tests when behavior changes
 - update docs for new endpoints, env vars, or workflows
