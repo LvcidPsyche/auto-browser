@@ -748,14 +748,18 @@ and at camelCase, names a credential (token, key or apikey, secret, password, pa
 signature, session, sessionid, jsessionid or phpsessid, sid, ticket, code, auth or authorization, otp,
 jwt, credential or credentials, or the whole name SAMLResponse; such as `access_token`,
 `X-Amz-Signature`, `sig`, `ticket` or `code`, so a `promo_code` is left out too), or that runs such
-words together (`accesstoken`, `clientsecret`, `privatekey` and the like), the name decoded until it
-reads the same (at most twice), or of a query item with no `=`; a part, not a substring, so `monkey` is
+words together (`accesstoken`, `clientsecret`, `privatekey` and the like), or that the network
+inspector's secret-name rule marks (`pin`, `cvv`, `ssn`, `passcode`, `security_answer`, `card_number`
+and the like; that rule, under "What PII scrubbing covers" in `docs/deployment.md`, also reads some
+words inside a longer word, such as `token` in `mytokenx`), the name decoded until it reads the same
+(at most twice), or of a query item with no `=`; otherwise a part, not a substring, so `monkey` is
 shown. `&` and `;` both separate items. A query value that is itself an http(s) URL as a browser reads
 one (past spaces and control characters at either end, without tabs or newlines, and with or without the
 `//` after its scheme, or with extra slashes), such as a return URL, has its own userinfo and credential
 values left out (one level deep); one that urllib cannot read as a URL (`https://[draft`) is shown as
-written. Every other query value is shown, a hosted browser's `--proxy-server` among them. A credential
-in a URL's fragment, in a query parameter of another name, or anywhere else in the arguments is shown.
+written. Every other query value is shown, a hosted browser's `--proxy-server` among them. A fragment's
+items are read as a query's: a credential parameter there, or an item with no `=`, is left out the same
+way. A credential in a parameter of another name, or anywhere else in the arguments, is shown.
 
 Those five fields are refused when one holds a backslash or a control character (U+0000 to U+001F; DEL
 and other controls are not refused), or names one host to a browser and another to the controller: a URL
