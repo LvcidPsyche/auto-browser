@@ -8,19 +8,15 @@ The client, LangChain and MCP bridge packages change only in their READMEs and, 
 
 ### Documentation
 
-- **`docs/responsible-use.md` is the project's one statement of responsible use.** Run Auto Browser only on accounts
-  and data you are authorized to use, for workflows the site's terms permit, and stop when a site revokes permission
-  or blocks the workflow. The project accepts no site-specific playbooks, selectors or login flows and no features
-  meant to evade a site's protections. Maintainers and contributors build, test and demo against local fixture pages,
-  not third-party platforms whose terms forbid automation. A platform or rights holder reaches the maintainers
-  privately through the channel in `SECURITY.md`. The README, `CONTRIBUTING.md`, `AGENTS.md`, the pull request and
-  issue templates, and the three package READMEs link to it.
-- **The login-and-save-profile walkthrough signs in to a local demo page.** `examples/fixtures/login.html`, served
-  from the `browser-node` container, takes the place of a live third-party sign-in page, and the steps (human takeover
-  to sign in, save the auth profile, reuse it) are unchanged apart from a step that closes the first session, which the
-  default `MAX_SESSIONS=1` needs. The examples README and the launch-post drafts follow it, and the client's module
-  docstring navigates to `https://example.com`.
-- **The agent eval matrix drops `wikipedia-search-read`,** the one case that started on a third-party site.
+- **`docs/responsible-use.md`** covers authorized use, which contributions the project accepts, testing on local
+  pages or `example.com`, and how a platform can reach the maintainers privately. The README, `CONTRIBUTING.md`,
+  `AGENTS.md`, the pull request and issue templates and the three package READMEs point to it.
+- **The login-and-save-profile walkthrough signs in to a local demo page** served from `browser-node`, instead of a
+  live third-party sign-in page. Signing in through human takeover is now a normal step, and the walkthrough closes
+  the first session (`MAX_SESSIONS=1`) and checks that the second session is signed in.
+- **The agent eval matrix drops `wikipedia-search-read`,** the only case that started on a public site other than the
+  reserved `example.com`.
+- **The README no longer embeds the demo GIF,** which showed a third-party sign-in being automated.
 
 ## [1.19.1] — 2026-12-06
 
