@@ -5,9 +5,9 @@ Usage (sync):
     from auto_browser_client import AutoBrowserClient
 
     client = AutoBrowserClient("http://localhost:8000", token_file="data/api-token")
-    session = client.create_session(start_url="https://example.com")
+    session = client.create_session()
+    client.navigate(session["id"], url="https://example.com")
     obs = client.observe(session["id"], preset="fast")
-    client.navigate(session["id"], url="https://news.ycombinator.com")
     client.close_session(session["id"])
 
 Usage (async):

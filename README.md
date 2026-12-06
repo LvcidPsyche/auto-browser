@@ -13,8 +13,6 @@
   <img src="https://glama.ai/mcp/servers/LvcidPsyche/auto-browser/badge" alt="Auto-Browser on Glama: grade A for license, quality, and maintenance" width="420">
 </a>
 
-![Auto Browser demo](docs/assets/demo.gif)
-
 > **Give your AI agent a real browser, with a human in the loop.**
 
 Auto Browser is an MCP-native browser control plane for authorized workflows. It gives MCP clients, LLM agents, and operators a shared Playwright browser with human takeover, reusable auth profiles, approvals, audit trails, and local-first deployment.
@@ -51,6 +49,12 @@ Works with:
 - CAPTCHA solving
 - unauthorized scraping or account automation
 - deceptive identity shaping or bypass tooling
+
+## Responsible use
+
+Use Auto Browser only on accounts and data you are authorized to use, for workflows the site's terms permit, and stop
+when a site blocks the workflow. The full statement, including how a platform can reach the maintainers privately:
+[`docs/responsible-use.md`](./docs/responsible-use.md).
 
 ## What You Get
 

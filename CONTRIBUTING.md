@@ -55,6 +55,8 @@ python3 -m pip install -e ./controller[dev] -c controller/constraints.txt
 
 Please:
 - keep diffs small
+- build, test and demo against local fixture pages, never a third-party platform whose terms forbid automation
+  ([`docs/responsible-use.md`](./docs/responsible-use.md))
 - prefer obvious code over clever code
 - add or update tests when behavior changes
 - update docs for new endpoints, env vars, or workflows
@@ -81,6 +83,7 @@ We will close or decline contributions that add:
 - CAPTCHA solving integrations
 - deceptive fingerprint spoofing
 - features aimed at bypassing site protections
+- site-specific playbooks, selectors or login flows for one website
 
 ## Issue quality bar
 

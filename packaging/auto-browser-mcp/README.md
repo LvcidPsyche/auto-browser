@@ -27,3 +27,5 @@ On first start the controller saves its API token to `data/api-token` in the aut
 A bridge older than the one that added `--token-file` ignores `AUTO_BROWSER_TOKEN_FILE`, so every tool call fails with HTTP 401: use `uvx auto-browser-mcp@latest`, or set `AUTO_BROWSER_BEARER_TOKEN` to the file's contents.
 
 See the [Auto Browser repository](https://github.com/LvcidPsyche/auto-browser) for the full server, docs, and examples.
+
+Use Auto Browser only on accounts and data you are authorized to use, for workflows the site's terms permit: [responsible use](https://github.com/LvcidPsyche/auto-browser/blob/main/docs/responsible-use.md).
