@@ -45,7 +45,8 @@ _SESSION_ID_SHAPE = re.compile(rf"[0-9a-f]{{{SESSION_ID_HEX_DIGITS}}}")
 
 
 # Schemes Chromium actually routes through a proxy server (measured on Chromium 159: `socks5://` sends the
-# SOCKS5 handshake with remote DNS resolution, whereas `socks5h://` is not recognized and bypasses the proxy).
+# SOCKS5 handshake with the host name for the proxy to resolve, whereas `socks5h://` is not supported and a page
+# load through it fails with net::ERR_NO_SUPPORTED_PROXIES).
 _PROXY_DEFAULT_PORTS: dict[str, int] = {
     "http": 80,
     "https": 443,

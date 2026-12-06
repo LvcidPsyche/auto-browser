@@ -419,7 +419,7 @@ class RuntimePersonaAllowlistTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self._stored()["p"]["server"], ALLOWED_PROXY)
 
     async def test_runtime_persona_refused_in_every_form_the_check_refuses(self) -> None:
-        # A host:port entry matches any proxy scheme on that port; socks5h is still refused (Chromium routes it direct).
+        # A host:port entry matches any proxy scheme on that port; socks5h is still refused (Chromium 159 can't use it).
         services, _ = _make_services(self._tmp.name, allowed_proxy_hosts="proxy.example.com:8080")
 
         for server in ("socks5h://proxy.example.com:8080", "http://[::ffff:169.254.169.254]:80"):

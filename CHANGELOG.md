@@ -85,7 +85,8 @@ All notable changes to auto-browser are documented here.
 - **Per-session `proxy_server` overrides are refused by default and removed from MCP `browser.create_session`.**
   Operators who pass explicit `proxy_server` values on `POST /sessions` must list allowed targets in
   `ALLOWED_PROXY_HOSTS` (exact `scheme://host[:port]`, `host:port`, or `host`, comma-separated; no wildcards;
-  `http`, `https`, and `socks5` schemes only—`socks5h` is refused because Chromium ignores it and routes direct).
+  `http`, `https`, and `socks5` schemes only—`socks5h` is refused because Chromium 159 does not support it: a page
+  load through it fails, and `socks5` already has the proxy resolve host names).
   MCP callers should select an operator-configured `proxy_persona` instead. A persona saved (created or updated)
   through the API or MCP (`POST /proxy-personas`, `browser.create_proxy_persona`) is held to the rules of an explicit
   `proxy_server` too. Its server must be a plain `scheme://host[:port]` (a trailing `/` is allowed): one that carries
