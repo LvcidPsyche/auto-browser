@@ -25,7 +25,7 @@ What it does:
 - Docker-based isolated browser sessions
 
 The demo flow that best explains it is:
-1. log in once by hand, through human takeover
+1. log in once through human takeover (the walkthrough uses a local demo page)
 2. save an auth profile
 3. reopen a fresh browser session already logged in
 
@@ -62,7 +62,7 @@ The main use case is not scraping. It’s “log in once, save session, reuse it
 
 Example:
 - sign in manually once
-- save `demo-default`
+- save it as an auth profile
 - future sessions resume from that auth profile
 
 Repo:

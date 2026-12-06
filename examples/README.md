@@ -49,7 +49,7 @@ curl -s "${AUTH[@]}" http://127.0.0.1:8000/sessions/<session-id>/screenshot \
 curl -s "${AUTH[@]}" http://127.0.0.1:8000/sessions/<session-id>/auth-profiles \
   -X POST \
   -H 'content-type: application/json' \
-  -d '{"profile_name":"demo-default"}' | jq
+  -d '{"profile_name":"example-default"}' | jq
 ```
 
 ## 5. List auth profiles
@@ -60,7 +60,8 @@ curl -s "${AUTH[@]}" http://127.0.0.1:8000/auth-profiles | jq
 
 ## 6. Resume a new session from a saved profile
 
-`http://127.0.0.1:8100/login.html` is the local demo page `login-and-save-profile.md` serves.
+This reuses the `demo-default` profile from [`login-and-save-profile.md`](./login-and-save-profile.md), after that
+walkthrough's sign-in, save and close steps.
 
 ```bash
 curl -s "${AUTH[@]}" http://127.0.0.1:8000/sessions \

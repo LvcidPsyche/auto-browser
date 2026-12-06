@@ -3,29 +3,32 @@
 Use this when you want a reusable logged-in session.
 
 This walkthrough signs in to a local demo page, [`fixtures/login.html`](./fixtures/login.html), so it needs no
-account anywhere. The same steps work on a site you are authorized to use, for a workflow its terms permit
-([`docs/responsible-use.md`](../docs/responsible-use.md)).
+account anywhere. The same steps apply to a site you are authorized to use, for a workflow its terms permit, once its
+host is in `ALLOWED_HOSTS` ([`docs/responsible-use.md`](../docs/responsible-use.md)).
+
+It uses the default stack, where every session shares one browser in the `browser-node` container. With isolated
+sessions (`docker-compose.isolation.yml`, `docker_ephemeral`), each session's browser runs in its own container and
+cannot reach this page.
 
 ## Flow
 
 1. Create a session.
 2. Navigate to the login page.
-3. Take over manually to sign in, and for MFA or a CAPTCHA if one appears.
+3. Take over manually to sign in, including any MFA or CAPTCHA.
 4. Save the auth profile.
 5. Start future sessions from that profile.
 
 ## Serve the demo page
 
-The browser runs in the `browser-node` container, so serve the page from there. With the stack running, copy it in
-from your auto-browser folder, then start a web server in a second terminal and leave it running (Ctrl-C stops it):
+The browser runs in the `browser-node` container, so serve the page from there. With the stack running, run these
+from your auto-browser folder in a second terminal, and leave the server running:
 
 ```bash
 docker compose cp examples/fixtures/. browser-node:/tmp/demo-site
 docker compose exec --user browser browser-node python3 -m http.server 8100 --bind 127.0.0.1 --directory /tmp/demo-site
 ```
 
-The default `ALLOWED_HOSTS` lists `127.0.0.1`, so sessions may open `http://127.0.0.1:8100/login.html`. Signing in
-there keeps one cookie naming the user; the password is neither stored nor sent.
+The default `ALLOWED_HOSTS` lists `127.0.0.1`, so sessions may open `http://127.0.0.1:8100/login.html`.
 
 ## Example
 
@@ -51,8 +54,7 @@ SESSION_ID=$(
 echo "$SESSION_ID"
 ```
 
-Request takeover to sign in by hand (on a real site, this is also where you complete MFA, a CAPTCHA or any manual
-recovery):
+Request takeover to sign in by hand:
 
 ```bash
 curl -s "${AUTH[@]}" "http://127.0.0.1:8000/sessions/$SESSION_ID/takeover" \
@@ -72,15 +74,6 @@ http://127.0.0.1:6080/vnc.html?autoconnect=true&resize=scale
 In the takeover view, sign in to the demo page with any username and password. The page then reads
 `Signed in as <username>`.
 
-If you just want the raw create-session request:
-
-```bash
-curl -s "${AUTH[@]}" http://127.0.0.1:8000/sessions \
-  -X POST \
-  -H 'content-type: application/json' \
-  -d '{"name":"demo-login","start_url":"http://127.0.0.1:8100/login.html"}' | jq
-```
-
 After manual login:
 
 ```bash
@@ -90,23 +83,39 @@ curl -s "${AUTH[@]}" "http://127.0.0.1:8000/sessions/$SESSION_ID/auth-profiles" 
   -d '{"profile_name":"demo-default"}' | jq
 ```
 
+Optional sanity check:
+
+```bash
+curl -s "${AUTH[@]}" http://127.0.0.1:8000/auth-profiles | jq
+```
+
 Close the first session (the default `MAX_SESSIONS` is 1):
 
 ```bash
 curl -s "${AUTH[@]}" -X DELETE "http://127.0.0.1:8000/sessions/$SESSION_ID" | jq
 ```
 
-Resume later. The new session opens the demo page already signed in:
+Resume later from the profile and capture the new session's id:
 
 ```bash
-curl -s "${AUTH[@]}" http://127.0.0.1:8000/sessions \
-  -X POST \
-  -H 'content-type: application/json' \
-  -d '{"name":"demo-reuse","start_url":"http://127.0.0.1:8100/login.html","auth_profile":"demo-default"}' | jq
+REUSE_ID=$(
+  curl -s "${AUTH[@]}" http://127.0.0.1:8000/sessions \
+    -X POST \
+    -H 'content-type: application/json' \
+    -d '{"name":"demo-reuse","start_url":"http://127.0.0.1:8100/login.html","auth_profile":"demo-default"}' \
+  | jq -r '.id'
+)
 ```
 
-Optional sanity check:
+Check that it opened signed in: the page text should read `Signed in as <username>`. The demo cookie lasts 24 hours,
+so after that the page asks you to sign in again.
 
 ```bash
-curl -s "${AUTH[@]}" http://127.0.0.1:8000/auth-profiles | jq
+curl -s "${AUTH[@]}" "http://127.0.0.1:8000/sessions/$REUSE_ID/observe?preset=text" | jq -r '.text_excerpt'
+```
+
+Close it, so a rerun of this walkthrough has a free session slot:
+
+```bash
+curl -s "${AUTH[@]}" -X DELETE "http://127.0.0.1:8000/sessions/$REUSE_ID" | jq
 ```
