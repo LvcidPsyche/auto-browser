@@ -16,7 +16,7 @@ The client, LangChain and MCP bridge packages change only in their READMEs and, 
   the first session (`MAX_SESSIONS=1`) and checks that the second session is signed in.
 - **The agent eval matrix drops `wikipedia-search-read`,** the only case that started on a public site other than the
   reserved `example.com`.
-- **The README no longer embeds the demo GIF,** which showed a third-party sign-in being automated.
+- **The README no longer embeds the demo GIF,** which used a live third-party sign-in page.
 
 ## [1.19.1] — 2026-12-06
 
