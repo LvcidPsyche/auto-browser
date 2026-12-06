@@ -49,7 +49,7 @@ curl -s "${AUTH[@]}" http://127.0.0.1:8000/sessions/<session-id>/screenshot \
 curl -s "${AUTH[@]}" http://127.0.0.1:8000/sessions/<session-id>/auth-profiles \
   -X POST \
   -H 'content-type: application/json' \
-  -d '{"profile_name":"outlook-default"}' | jq
+  -d '{"profile_name":"demo-default"}' | jq
 ```
 
 ## 5. List auth profiles
@@ -60,11 +60,13 @@ curl -s "${AUTH[@]}" http://127.0.0.1:8000/auth-profiles | jq
 
 ## 6. Resume a new session from a saved profile
 
+`http://127.0.0.1:8100/login.html` is the local demo page `login-and-save-profile.md` serves.
+
 ```bash
 curl -s "${AUTH[@]}" http://127.0.0.1:8000/sessions \
   -X POST \
   -H 'content-type: application/json' \
-  -d '{"name":"mail","start_url":"https://outlook.live.com/mail/0/","auth_profile":"outlook-default"}' | jq
+  -d '{"name":"demo-reuse","start_url":"http://127.0.0.1:8100/login.html","auth_profile":"demo-default"}' | jq
 ```
 
 ## 7. Type a secret safely
