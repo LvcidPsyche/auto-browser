@@ -9,6 +9,10 @@ test exactly once.
 A shard that skipped its tests would pass all the same. So where they must run (AUTO_BROWSER_REQUIRE_CHROMIUM is set,
 or a shard is given), a real-browser test reported skipped fails, an expected failure included (no report tells whether
 the test it stands for ran), and so does anything skipped at collection.
+
+A test also fails, in the phase it happened in, when the controller's code ran a script outside its own world that
+tests/_page_script_worlds.py does not hold for the function that asked (tests/_page_script_recorder.py); and a
+real-browser test fails where that recorder could not be installed.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ from collections.abc import Generator
 
 import pytest
 
+from tests import _page_script_recorder
 from tests._chromium import REQUIRES_CHROMIUM_REASON, chromium_required
 
 # Read once, as tests/_chromium.py reads it for the mark: a test that clears os.environ must not turn the rule off.
@@ -96,7 +101,9 @@ def pytest_make_collect_report(
 @pytest.hookimpl(wrapper=True, tryfirst=True)  # around pytest's own, which sets skipped and wasxfail after its yield
 def pytest_runtest_makereport(item: pytest.Item) -> Generator[None, pytest.TestReport, pytest.TestReport]:
     """Turn a real-browser test reported skipped, an expected failure included, into a failure where they must run,
-    as pytest turns a strict xfail that passed into one."""
+    as pytest turns a strict xfail that passed into one. Then fail any test in whose phase the controller's code
+    ran a script the table of its script worlds does not hold, and a real-browser test whose scripts were not
+    recorded (tests/_page_script_recorder.py)."""
     report = yield
     if report.skipped and is_real_browser(item) and _must_run(item.config):
         if hasattr(report, "wasxfail"):
@@ -114,4 +121,20 @@ def pytest_runtest_makereport(item: pytest.Item) -> Generator[None, pytest.TestR
             f"({_MUST_RUN}): {detail}"
         )
         report.outcome = "failed"
+    unlisted = _page_script_recorder.take_unlisted()
+    if unlisted:
+        _fail_beside(report, "\n".join([_page_script_recorder.UNLISTED, *(f"  {line}" for line in unlisted)]))
+    if _page_script_recorder.not_installed and is_real_browser(item):
+        _fail_beside(report, _page_script_recorder.not_installed)
     return report
+
+
+def _fail_beside(report: pytest.TestReport, text: str) -> None:
+    """Fail a report by `text`. One that failed already keeps its own failure, with the text beside it."""
+    if report.outcome == "failed":
+        report.sections.append(("scripts outside the controller's world", text))
+        return
+    if hasattr(report, "wasxfail"):
+        del report.wasxfail  # as above: a failed report that keeps it is left out of the run's exit status
+    report.outcome = "failed"
+    report.longrepr = text

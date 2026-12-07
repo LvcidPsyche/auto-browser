@@ -22,6 +22,8 @@ from pathlib import Path
 import playwright
 import pytest
 
+from tests import _page_script_recorder
+
 # Each browsers.json entry's binary, as its path in that build's folder on Linux, macOS and Windows (the driver's
 # `EXECUTABLE_PATHS` in coreBundle.js, each architecture by a wildcard). Chromium's are looked for in every root before
 # the headless shell's: two files tell which they got by "headless-shell" in the path.
@@ -41,6 +43,10 @@ CHROMIUM_ENTRIES = tuple(_BINARIES)
 
 # The skip reason of `requires_chromium`, by which tests/_real_browser_shards.py tells a real-browser test.
 REQUIRES_CHROMIUM_REASON = "no local Chromium binary"
+
+# Every real-browser test imports this module: from here on, each script the controller's code sends to a browser is
+# recorded with the code that asked for it (tests/_page_script_recorder.py).
+_page_script_recorder.install()
 
 
 def _browser_roots() -> list[Path]:
