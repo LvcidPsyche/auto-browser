@@ -59,7 +59,7 @@ make release-audit   # launch-prep audit; run before any release PR
   `playwright._impl.transport` (`confine_playwright_driver_environment`), and that
   `Connection.send_message_to_server` still writes a call's message before its first wait (`_sent_while` in
   `controller/app/browser/services/actions.py` relies on it).
-- **Script-world recorder:** the real-browser tests record each script the controller sends through Playwright
+- **Script-world recorder:** the real-browser tests record the scripts the controller sends through Playwright
   (`controller/tests/_page_script_recorder.py`). At every Playwright bump, re-check what it wraps and reads:
   `Connection.send_message_to_server(object, method, params, options)` and the future it returns (a `CDPSession.send`
   answers `{"result": ...}`), `ChannelOwner._type` and `_guid`, the coroutine methods of

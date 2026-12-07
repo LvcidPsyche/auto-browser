@@ -1,14 +1,13 @@
 """Where the controller's own code runs script in a browser, and the world each place runs it in.
 
-Chromium runs a page's own scripts in the page's main world, and can make isolated worlds beside it. The controller
-has an isolated world of its own for its scripts (app/browser/element_world.py); what Playwright evaluates for it (a
-locator's or a handle's `evaluate`, an init script) runs in the page's main world. SITES names every place under app/
-that does either, by module, function and the use as it is written, each with its class and what it does.
+The controller has an isolated world of its own for its scripts (app/browser/element_world.py); what Playwright
+evaluates for it (a locator's or a handle's `evaluate`, an init script) runs in the page's main world. SITES lists
+the places under app/ that do either, by module, function and the use as it is written, each with its class and what
+it does.
 
 `found()` reads the modules for the uses the constants below describe, and `audit()` compares them with SITES:
-tests/test_page_script_worlds.py fails for a use SITES lacks, and for an entry whose use is gone. This reads source
-text, and cannot see a call whose name is put together as the program runs: tests/_page_script_recorder.py records
-what a real browser was sent, and judges each run by `allowed()`.
+tests/test_page_script_worlds.py fails for a use SITES lacks, and for an entry whose use is gone.
+tests/_page_script_recorder.py records what a real browser was sent, and judges each run by `allowed()`.
 """
 
 from __future__ import annotations
@@ -498,7 +497,7 @@ SITES: list[Site] = [
         (_ACTIONS, f"{_SERVICE}._give_back", "_ended_and_disposed", "_POINTER_WATCH_STOP_SCRIPT", 1, "4557a3bea794",
          "names the script that ends a pointer watch"),
         (_ACTIONS, "_TypedField._focus_is_in_it", "self._found.evaluate", "ELEMENT_FOCUS_PLACE_SCRIPT", 1, "6aca214be6b7",
-         "reads where keyboard focus is: in the element, in a frame inside it, or outside it"),
+         "reads where keyboard focus is"),
         (_ACTIONS, f"{_SERVICE}._named_fields", "found.evaluate", "NAMED_FIELDS_SCRIPT", 1, "8b277d0c7de7",
          "reads the fields at the element, and what each is named"),
         (_ACTIONS, _PLACED, "session.page.locator(':root').evaluate", "'() => [innerWidth, innerHeight]'", 1, "8de76e2160c5",
@@ -506,15 +505,15 @@ SITES: list[Site] = [
         (_ACTIONS, _PLACED, "locator.evaluate", "_PRESS_PLACE_SCRIPT", 1, "05fecdbe1c0f",
          "reads a point inside the element's box"),
         (_ACTIONS, _PLACED, "target.evaluate_handle", "_POINTER_WATCH_SCRIPT", 1, "ee6ee73a3946",
-         "adds a listener for the pointer's next move in the element's document, and keeps a handle of its record"),
+         "adds a pointer listener in the element's document"),
         (_ACTIONS, f"{_SERVICE}._place_of", "locator.evaluate", "_PRESS_PLACE_SCRIPT", 2, "05fecdbe1c0f",
          "reads a point inside the element's box, and reads it again where the box changed between two reads"),
         (_ACTIONS, f"{_SERVICE}._receives_pointer_at", "locator.evaluate", "_RECEIVES_POINTER_SCRIPT", 1, "e875bbb4e3dd",
-         "reads whether the element is what a point of the viewport is over"),
+         "reads the element at a point of the viewport"),
         (_ACTIONS, f"{_SERVICE}._receives_pointer_at", "node.evaluate", "_POINTER_SEEN_SCRIPT", 1, "cd4a49ac7ac1",
-         "reads the pointer watch's record, and ends the watch"),
+         "reads that listener's record, and ends it"),
         (_ACTIONS, f"{_SERVICE}._receives_pointer_at", "node.evaluate", "_RECEIVES_POINTER_SCRIPT", 1, "e875bbb4e3dd",
-         "reads the same of the element's handle, at the point of that record"),
+         "reads the same of the element's handle"),
         (_ACTIONS, f"{_SERVICE}._has_focus", "locator.evaluate", "ELEMENT_HAS_FOCUS_SCRIPT", 1, "18ca3b31d556",
          "reads whether keyboard focus is in the element"),
         (_ACTIONS, f"{_SERVICE}._find_one_time_code_field", "candidate.evaluate", "FIELD_ATTRIBUTES_SCRIPT", 1, "4494d6bfaf00",

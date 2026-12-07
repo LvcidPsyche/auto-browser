@@ -1,9 +1,8 @@
-"""Every place under app/ that can run script in a browser is listed in tests/_page_script_worlds.py with its world.
+"""The places under app/ that run script in a browser are listed in tests/_page_script_worlds.py with their world.
 
 The first tests hold SITES against the source as it is: a use the table lacks fails, and so does an entry whose use
 is gone, or whose script is another text than the one its pin was taken from. The rest run the reader on small trees
-of their own, one for each way a use can be written, and check what tests/_page_script_recorder.py takes from the
-table.
+of their own, one for each form of use it reads, and check what tests/_page_script_recorder.py takes from the table.
 """
 
 from __future__ import annotations
@@ -69,9 +68,8 @@ def test_each_pinned_script_is_the_text_its_entry_names() -> None:
 
 
 def test_the_element_reads_in_the_pages_world_are_counted() -> None:
-    """Fifteen Playwright calls run twelve scripts on an element there, each a text fixed in the source: none is put
-    together as the program runs. Beside them, only the calls for which Playwright evaluates an expression of its
-    own."""
+    """Fifteen Playwright calls run twelve scripts on an element there, each pinned by the digest of its text. Beside
+    them, only the calls for which Playwright evaluates an expression of its own."""
     reads = [site for site in worlds.SITES if site.world == worlds.PAGES_WORLD_ELEMENT]
     calls = sum(site.count for site in reads if site.use.rpartition(".")[2] in worlds.SCRIPT_CALLS)
     pins = {site.pin for site in reads} - {None, PLAYWRIGHTS_OWN}
@@ -155,7 +153,7 @@ def _unlisted(tmp_path: Path, source: str, *sites: Site, **more: str) -> list[st
     return worlds.audit(_uses(tmp_path, source, **more)[0], list(sites))[0]
 
 
-# Each way a use can be written: the statements of a function `act`, and the use the reader finds in them.
+# Each form of use the reader reads: the statements of a function `act`, and the use the reader finds in them.
 WRITTEN = {
     "a call": ("await locator.evaluate('() => 1')", "locator.evaluate('() => 1')"),
     "a call that names its script by keyword": (
@@ -442,8 +440,8 @@ def test_only_an_entry_of_a_class_that_sends_allows_a_script(tmp_path: Path) -> 
 
 
 def test_every_use_of_a_function_that_runs_any_script_is_read(tmp_path: Path) -> None:
-    """A function whose entry is ANY_SCRIPT runs the script its caller gives it. So each reference to its name is a
-    use, wherever it is and however it is written."""
+    """A function whose entry is ANY_SCRIPT is allowed any script. So each reference to its name is a use, wherever
+    it is."""
     source = """
     class Gateway:
         async def _eval_js(self, payload):

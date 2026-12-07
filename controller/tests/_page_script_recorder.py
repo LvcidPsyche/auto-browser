@@ -4,14 +4,12 @@ it and the world it went to.
 tests/_page_script_worlds.py reads the source for the places that can run a script in a page. This records the runs
 themselves, wherever a test drives a real browser, at the two ends of Playwright's client (`install`): every
 coroutine method of its async API notes the code that called it, and `Connection.send_message_to_server`, which
-every message to the driver goes through, keeps each message that carries a script as a Run. A run a module under
-app/ asked for is judged against SITES (`judged`), and tests/_real_browser_shards.py fails the test it ran in for one
-SITES does not hold.
+every message to the driver goes through, keeps each message its tables read as carrying a script as a Run. A run a
+module under app/ asked for is judged against SITES (`judged`), and tests/_real_browser_shards.py fails the test it
+ran in for one SITES does not hold.
 
-What it does not see: a script that reaches a browser by no message of Playwright's client. And it is told when
-Chromium answers with a world, not when that world ends, so a context stays vouched for as long as its session
-(`_CONTROLLERS_WORLDS`). tests/test_page_script_worlds_chromium.py holds its readings, and the scripts the
-controller's actions run, against the renderer's own account of every script it compiles.
+tests/test_page_script_worlds_chromium.py holds its readings, and the scripts the controller's actions run, against
+the renderer's own account of the scripts it compiles.
 
 A wrapped call sends what it would have sent. It differs in one way: its arguments are bound as it is awaited, not
 as it is made.
@@ -64,8 +62,8 @@ SCRIPT_OPTIONS = {
     "launchPersistentContext": ("serviceWorkers", "selectorEngines"),
 }
 _OPTION_OFF = (None, False, "allow", [])
-# The DevTools methods app/ sends that carry no script. Any other method a module under app/ sends is one of
-# worlds.DEVTOOLS_SCRIPTS, or is reported: a method is read here before it is relied on.
+# The DevTools methods app/ sends besides those of worlds.DEVTOOLS_SCRIPTS. Any other method a module under app/
+# sends is reported: a method is read here before it is relied on.
 DEVTOOLS_WITHOUT_SCRIPT = frozenset(
     {
         "Accessibility.getFullAXTree",
