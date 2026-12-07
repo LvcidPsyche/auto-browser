@@ -47,8 +47,12 @@ PAGE = """<title>start</title>
 <script>window.loaded = true</script>
 """
 RESULTS = "<title>results</title><a href='/'>home</a>"
-# The page's own scripts: its script element, and the handlers its elements are written with.
-PAGES_OWN = {handler or script for handler, script in re.findall(r'on\w+="([^"]*)"|<script>(.*?)</script>', PAGE)}
+# The page's own scripts: its script element, and the handlers its elements are written with. Tags in any case, and
+# any end tag the browser accepts, as app/docs_pages.py reads them.
+PAGES_OWN = {
+    handler or script
+    for handler, script in re.findall(r'on\w+="([^"]*)"|<script>(.*?)</script\b[^>]*>', PAGE, re.S | re.I)
+}
 
 # What the renderer says of a script: the context it was compiled in.
 DEFAULT_CONTEXT = "the frame's default context"
