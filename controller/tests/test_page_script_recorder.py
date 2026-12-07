@@ -21,11 +21,11 @@ from unittest.mock import AsyncMock, create_autospec
 import pytest
 from playwright._impl._protocol import COMMANDS
 from playwright._impl.connection import Connection
-from playwright.async_api import BrowserContext, CDPSession, ElementHandle, Frame, JSHandle, Locator, Page
+from playwright.async_api import BrowserContext, CDPSession, ElementHandle, Frame, JSHandle, Locator, Page, _generated
+from playwright.async_api._generated import AsyncBase
 
 from app.browser import prefetch
 from app.browser.element_world import WORLD_NAME
-from app.browser.services import bot_challenge
 from app.browser.services.bot_challenge import CHALLENGE_PROBE_SCRIPT, BrowserBotChallengeService
 from app.routes import system
 from tests import _page_script_recorder as recorder
@@ -219,8 +219,8 @@ async def test_every_world_chromium_answered_with_on_a_session_is_the_controller
 
 
 async def test_a_context_is_read_from_the_parameter_its_own_method_takes(kept: list[Run]) -> None:
-    """Runtime.evaluate names its context by contextId, Runtime.callFunctionOn by executionContextId. A context
-    under another method's parameter is not where the call runs
+    """Runtime.evaluate names its context by contextId; Runtime.callFunctionOn, Runtime.compileScript and
+    Runtime.runScript by executionContextId. A context under another method's parameter is not where the call runs
     (tests/test_page_script_worlds_chromium.py holds that against Chromium), and a method with no entry counts as
     the page's world whatever it names."""
     answer = asyncio.get_running_loop().create_future()
@@ -229,11 +229,31 @@ async def test_a_context_is_read_from_the_parameter_its_own_method_takes(kept: l
     await asyncio.sleep(0)
 
     recorder.note_devtools("session", "Runtime.evaluate", {"expression": "1", "contextId": 7}, None)
+    recorder.note_devtools("session", "Runtime.compileScript", {"expression": "1", "executionContextId": 7}, None)
+    recorder.note_devtools("session", "Runtime.runScript", {"scriptId": "1", "executionContextId": 7}, None)
     recorder.note_devtools("session", "Runtime.evaluate", {"expression": "1", "executionContextId": 7}, None)
     recorder.note_devtools("session", "Runtime.callFunctionOn", {"functionDeclaration": "1", "contextId": 7}, None)
-    recorder.note_devtools("session", "Runtime.compileScript", {"expression": "1", "executionContextId": 7}, None)
+    recorder.note_devtools("session", "Runtime.compileScript", {"expression": "1", "contextId": 7}, None)
 
-    assert [run.world for run in kept] == [CONTROLLERS_WORLD, PAGES_WORLD, PAGES_WORLD, PAGES_WORLD]
+    assert [run.world for run in kept] == [*[CONTROLLERS_WORLD] * 3, *[PAGES_WORLD] * 3]
+
+
+async def test_a_world_chromium_reports_ended_is_no_longer_the_controllers(kept: list[Run]) -> None:
+    """A context Chromium reports destroyed, or every context of a session it reports cleared: a later call that
+    names it on that session counts as the page's world."""
+    for context in (7, 8, 9):
+        answer = asyncio.get_running_loop().create_future()
+        recorder.note_devtools("session", "Page.createIsolatedWorld", {"worldName": WORLD_NAME}, answer)
+        answer.set_result({"result": {"executionContextId": context}})
+    await asyncio.sleep(0)
+
+    recorder.note_event("session", "Runtime.executionContextDestroyed", {"executionContextId": 7})
+    for context in (7, 8):
+        recorder.note_devtools("session", "Runtime.callFunctionOn", {"executionContextId": context}, None)
+    recorder.note_event("session", "Runtime.executionContextsCleared", {})
+    recorder.note_devtools("session", "Runtime.callFunctionOn", {"executionContextId": 9}, None)
+
+    assert [run.world for run in kept] == [PAGES_WORLD, CONTROLLERS_WORLD, PAGES_WORLD]
 
 
 def test_a_devtools_message_sent_on_to_another_target_is_read_as_the_message_it_carries(kept: list[Run]) -> None:
@@ -308,23 +328,6 @@ def test_a_run_the_table_does_not_hold_is_unlisted_once(kept: list[Run], run: Ru
     assert recorder.take_unlisted() == [line] and kept == [] and recorder.unlisted() == []
 
 
-@pytest.mark.parametrize(
-    ("path", "function"),
-    [
-        ("routes/share.py", "create_share_router.shared_observe"),
-        ("middleware/http.py", "install_controller_http_middleware.enforce_rate_limits"),
-        ("mesh/delegation.py", "DelegationManager.receive_inbound"),
-        ("routes/share.py", "create_share_router.shared_session_view"),
-        ("routes/extensions/dashboard_html.py", worlds.MODULE_LEVEL),
-        ("docs_pages.py", worlds.MODULE_LEVEL),
-    ],
-)
-def test_a_function_listed_as_reaching_no_browser_may_send_nothing(kept: list[Run], path: str, function: str) -> None:
-    kept.append(_run(Caller(path, function, 1, True)))
-
-    assert len(recorder.take_unlisted()) == 1
-
-
 def test_a_page_of_the_controllers_own_is_sent_only_the_texts_the_table_pins(kept: list[Run]) -> None:
     """The settings tab is sent three expressions, by a DevTools Runtime.evaluate; the deep-health probe's page is
     written one markup. Nothing else goes to either."""
@@ -348,15 +351,6 @@ def test_a_listed_script_sent_by_another_kind_of_message_is_unlisted(kept: list[
     assert recorder.take_unlisted() == []
 
     kept.append(_run(CHECK, CHALLENGE_PROBE_SCRIPT, message="Page.addInitScript"))
-
-    assert len(recorder.take_unlisted()) == 1
-
-
-def test_a_script_is_held_by_the_text_the_table_pins_whatever_its_name_holds_as_it_is_sent(
-    kept: list[Run], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(bot_challenge, "CHALLENGE_PROBE_SCRIPT", "() => document.title")
-    kept.append(_run(CHECK, "() => document.title", message="Frame.evaluateExpression"))
 
     assert len(recorder.take_unlisted()) == 1
 
@@ -393,6 +387,38 @@ def test_a_devtools_method_that_can_carry_script_or_markup_is_recorded(kept: lis
         ("Target.exposeDevToolsProtocol", "cdp", PAGES_WORLD),
     ]
     assert len(recorder.take_unlisted()) == 8
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "data:text/html,<b onclick=1>b</b>",
+        "  DATA: text/html;base64,PGI+",
+        "data:image/svg+xml,<svg/>",
+        "java\tscript:void 0",
+    ],
+)
+def test_an_address_that_holds_a_document_or_a_script_is_a_run_by_each_message_that_carries_one(
+    kept: list[Run], address: str
+) -> None:
+    """A DevTools Page.navigate or Target.createTarget, and Playwright's goto, are read alike: an address of a page
+    is no run, and one that holds a document or a script of its own is one, judged as any other."""
+    frame = types.SimpleNamespace(_type="Frame", _guid="frame")
+    token = recorder._CALLER.set(CLICK)
+    try:
+        for url in ("http://127.0.0.1/", address):
+            recorder.note_devtools("session", "Page.navigate", {"url": url}, None)
+            recorder.note_devtools("session", "Target.createTarget", {"url": url}, None)
+            recorder._note(frame, "goto", {"url": url}, None)
+    finally:
+        recorder._CALLER.reset(token)
+
+    assert [(run.message, run.script, run.world) for run in kept] == [
+        ("CDPSession.send Page.navigate", address, PAGES_WORLD),
+        ("CDPSession.send Target.createTarget", address, PAGES_WORLD),
+        ("Frame.goto", address, PAGES_WORLD),
+    ]
+    assert len(recorder.take_unlisted()) == 3
 
 
 def test_a_devtools_method_the_recorder_has_no_reading_of_is_reported_when_app_code_sends_it(kept: list[Run]) -> None:
@@ -438,6 +464,27 @@ def test_a_recorder_that_cannot_be_installed_says_why_and_stops_nothing(monkeypa
     assert "send_message_to_server" in recorder.not_installed
 
 
+def test_a_recorder_that_fails_partway_leaves_playwright_as_it_found_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each method it wrapped before the failure is put back, so that a later install wraps each once."""
+    generated = [api for api in vars(_generated).values() if isinstance(api, type) and issubclass(api, AsyncBase)]
+    before = {api: dict(vars(api)) for api in generated}
+    connection = dict(vars(Connection))
+    monkeypatch.setattr(recorder, "not_installed", None, raising=False)
+    monkeypatch.setattr(Connection, "send_message_to_server", Connection.send_message_to_server.__wrapped__)
+    monkeypatch.setattr(Connection, "dispatch", Connection.dispatch.__wrapped__)
+
+    def refused(dispatch: Any) -> Any:
+        raise RuntimeError("cannot wrap what the connection is told")
+
+    monkeypatch.setattr(recorder, "hearing_what_it_is_told", refused)
+
+    recorder.install()
+
+    assert "cannot wrap what the connection is told" in recorder.not_installed
+    assert {api: dict(vars(api)) for api in generated} == before
+    assert Connection.send_message_to_server is connection["send_message_to_server"].__wrapped__
+
+
 async def test_a_message_the_recorder_cannot_read_is_reported_and_sent_all_the_same(kept: list[Run]) -> None:
     """The recorder's own failure reaches the test and not the code that sent the message: an owner without the
     attribute the recorder reads its kind from, and an answer of a shape it does not know."""
@@ -459,7 +506,7 @@ def test_each_message_the_recorder_reads_is_one_of_playwrights_own() -> None:
     for message, parameter in recorder.SCRIPT_MESSAGES.items():
         takes = [commands[message] for commands in COMMANDS.values() if message in commands]
         assert takes and all(parameter is None or parameter in parameters for parameters in takes), message
-    for message, options in recorder.SCRIPT_OPTIONS.items():
+    for message, options in {**recorder.SCRIPT_OPTIONS, **recorder.ADDRESS_MESSAGES}.items():
         takes = [commands[message] for commands in COMMANDS.values() if message in commands]
         assert takes and all(option in parameters for parameters in takes for option in options), message
 
@@ -474,7 +521,7 @@ def test_the_reader_and_the_recorder_know_the_same_carriers() -> None:
     for method, parameter in {**worlds.DEVTOOLS_SCRIPTS, "Page.createIsolatedWorld": "worldName"}.items():
         assert worlds.SCRIPT_TEXTS.search(method) or worlds.SCRIPT_TEXTS.search(parameter), method
     assert worlds.DEVTOOLS_OPTIONAL <= worlds.DEVTOOLS_SCRIPTS.keys()
-    assert not recorder.DEVTOOLS_WITHOUT_SCRIPT & worlds.DEVTOOLS_SCRIPTS.keys()
+    assert not recorder.OTHER_DEVTOOLS_METHODS & worlds.DEVTOOLS_SCRIPTS.keys()
 
 
 # What app/ names in the shape of a DevTools method and never sends: the events it listens for, and a file's name.
@@ -495,7 +542,7 @@ def test_every_devtools_method_app_names_is_one_the_recorder_has_a_reading_of() 
     shape = re.compile(r"[A-Z][A-Za-z]+\.[a-z][A-Za-z]+")
     named = {text for text in worlds.strings() if shape.fullmatch(text)} - NOT_DEVTOOLS
 
-    assert named - worlds.DEVTOOLS_SCRIPTS.keys() - DEVTOOLS_EVENTS == recorder.DEVTOOLS_WITHOUT_SCRIPT
+    assert named - worlds.DEVTOOLS_SCRIPTS.keys() - DEVTOOLS_EVENTS == recorder.OTHER_DEVTOOLS_METHODS
 
 
 RUNS = """

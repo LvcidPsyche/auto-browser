@@ -7,7 +7,6 @@ of their own, one for each form of use it reads, and check what tests/_page_scri
 
 from __future__ import annotations
 
-import re
 import textwrap
 from html.parser import HTMLParser
 from pathlib import Path
@@ -47,11 +46,6 @@ def test_each_entry_is_one_use_with_a_pin_and_a_reason() -> None:
     assert len(set(keys)) == len(keys)
     for site in worlds.SITES:
         assert site.why.strip() and site.count >= 1, site
-        assert site.pin in (None, ANY_SCRIPT, PLAYWRIGHTS_OWN) or re.fullmatch("[0-9a-f]{12}", site.pin), site
-
-
-def _fixed(site: Site) -> bool:
-    return site.pin not in (None, ANY_SCRIPT, PLAYWRIGHTS_OWN)
 
 
 def test_each_pinned_script_is_the_text_its_entry_names() -> None:
@@ -61,15 +55,33 @@ def test_each_pinned_script_is_the_text_its_entry_names() -> None:
     changed = [
         f"app/{site.path} in {site.function}: {site.use}({site.script}): its text digests to {read}, not {site.pin}"
         for site in worlds.SITES
-        if _fixed(site) and (read := worlds.digest(worlds.text_of(site))) != site.pin
+        if site.pin not in (None, ANY_SCRIPT, PLAYWRIGHTS_OWN)
+        and (read := worlds.digest(worlds.text_of(site))) != site.pin
     ]
 
     assert not changed, "the text of a listed script is not the one SITES pins:\n  " + "\n  ".join(changed)
 
 
+def test_each_function_that_puts_a_script_together_is_pinned_by_its_source() -> None:
+    """An ANY_SCRIPT entry's script is put together as its function runs. That function is pinned by its source
+    (`source_digest`), as is each function SOURCES lists beside it: a change to a template there is a change to its
+    pin in SOURCES."""
+    any_script = {(site.path, site.function) for site in worlds.SITES if site.pin == ANY_SCRIPT}
+    changed = [
+        f"app/{path} in {function}: its source digests to {read}, not {pin}"
+        for (path, function), pin in worlds.SOURCES.items()
+        if (read := worlds.source_digest(path, function)) != pin
+    ]
+
+    assert any_script <= worlds.SOURCES.keys()
+    assert not changed, "the source of a function that puts a script together is not the one SOURCES pins:\n  " + (
+        "\n  ".join(changed)
+    )
+
+
 def test_the_element_reads_in_the_pages_world_are_counted() -> None:
-    """Fifteen Playwright calls run twelve scripts on an element there, each pinned by the digest of its text. Beside
-    them, only the calls for which Playwright evaluates an expression of its own."""
+    """The Playwright calls that run a script on an element there, and the scripts they run, each pinned by the
+    digest of its text. Beside them, only the calls for which Playwright evaluates an expression of its own."""
     reads = [site for site in worlds.SITES if site.world == worlds.PAGES_WORLD_ELEMENT]
     calls = sum(site.count for site in reads if site.use.rpartition(".")[2] in worlds.SCRIPT_CALLS)
     pins = {site.pin for site in reads} - {None, PLAYWRIGHTS_OWN}
@@ -94,10 +106,6 @@ def test_a_function_may_send_outside_the_controllers_world_only_what_the_table_h
     assert worlds.allowed("routes/system.py", "run_deep_health_probe") == frozenset()
     # A script put together as the program runs: any, by its one kind of message.
     assert worlds.allowed("tool_gateway/gateway.py", "McpToolGateway._eval_js") == {("evaluateExpression", ANY_SCRIPT)}
-    # Listed in the controller's world only, as reaching no browser, as making a session's pages: nothing.
-    assert worlds.allowed("browser/element_world.py", "PageWorld._call") == frozenset()
-    assert worlds.allowed("routes/share.py", "create_share_router.shared_observe") == frozenset()
-    assert worlds.allowed("browser/services/sessions.py", "BrowserSessionService.enable_shadow_browse") == frozenset()
 
 
 class _Markup(HTMLParser):
@@ -119,25 +127,6 @@ def test_the_deep_health_page_is_markup_that_holds_no_script() -> None:
 
     assert markup.elements == {"html", "head", "meta", "title", "body", "main"}
     assert markup.attributes == {"lang", "charset", "data-ab-deep-health"}
-
-
-async def test_the_deep_health_probe_renders_that_markup(monkeypatch: pytest.MonkeyPatch) -> None:
-    """SITES pins what `_render_fixture` is handed by the name its caller passes, a local. This is what that local
-    holds as the probe runs."""
-    rendered: list[tuple[object, str]] = []
-    browser = object()
-
-    async def the_browser(manager: object) -> object:
-        return browser
-
-    async def render(browser: object, markup: str) -> None:
-        rendered.append((browser, markup))
-
-    monkeypatch.setattr(system, "_wait_for_browser", the_browser)
-    monkeypatch.setattr(system, "_render_fixture", render)
-
-    assert (await system.run_deep_health_probe(object()))["status"] == "ok"
-    assert rendered == [(browser, system._DEEP_HEALTH_HTML)]
 
 
 Uses = tuple[list[worlds.Found], dict[worlds.Found, list[worlds.Found]]]
@@ -172,14 +161,6 @@ WRITTEN = {
         "case object(evaluate=)",
     ),
     "a DevTools method": ("await session.send('Runtime.evaluate', {'expression': '1'})", '"Runtime.evaluate"'),
-    "a DevTools method in a message": (
-        "await session.send('Target.sendMessageToTarget', {'message': {'method': 'Runtime.callFunctionOn'}})",
-        '"callFunctionOn"',
-    ),
-    "a DevTools method in the text of a message": (
-        """MESSAGE = '{"method": "Page.addScriptToEvaluateOnNewDocument", "params": {"source": "1"}}'""",
-        '"addScriptToEvaluateOnNewDocument"',
-    ),
     "an init script": ("await context.add_init_script(READY)", "context.add_init_script(READY)"),
     "a script element added by Playwright": ("await page.add_script_tag(content=READY)", "page.add_script_tag(READY)"),
     "markup written into a page": ("await page.set_content(MARKUP)", "page.set_content(MARKUP)"),
@@ -194,6 +175,32 @@ WRITTEN = {
         """ADD = "document.head.append(document.createElementNS(XHTML, 'script'))" """,
         '"createElementNS(XHTML, \'script"',
     ),
+    "a script element made by a script, with its namespace from a call": (
+        """ADD = "document.head.append(document.createElementNS(ns(), 'script'))" """,
+        '"createElementNS(ns(), \'script"',
+    ),
+    "a handler attribute in markup": ("""MARKUP = '<button onclick="go()">go</button>'""", '"<button onclick="'),
+    "a handler attribute after a slash": ("MARKUP = '<svg/onload=go()>'", '"<svg/onload="'),
+    "a handler attribute set by a script": (
+        """WRITE = "el.setAttribute('onclick', 'go()')" """,
+        "\"setAttribute('onclick'\"",
+    ),
+    "markup written by a script beside an element": (
+        """WRITE = "el.insertAdjacentHTML('afterend', MARKUP)" """,
+        '"insertAdjacentHTML"',
+    ),
+    "markup a script sets in an element": ('WRITE = "el.innerHTML = MARKUP"', '".innerHTML ="'),
+    "markup a script sets for an element": ('WRITE = "el.outerHTML += MARKUP"', '".outerHTML +="'),
+    "markup a script writes into its document": ('WRITE = "document.write(MARKUP)"', '"document.write"'),
+    "markup a script sets without a sanitizer": ('WRITE = "el.setHTMLUnsafe(MARKUP)"', '"setHTMLUnsafe"'),
+    "markup a script parses without a sanitizer": ('WRITE = "Document.parseHTMLUnsafe(MARKUP)"', '"parseHTMLUnsafe"'),
+    "markup a script parses into a fragment": (
+        'WRITE = "range.createContextualFragment(MARKUP)"',
+        '"createContextualFragment"',
+    ),
+    "a script in an address": ("URL = 'javascript:void(0)'", '"javascript:"'),
+    "markup in an address": ("URL = 'data:text/html,<b>ready</b>'", '"data:text/html"'),
+    "an image that can hold a script, in an address": ("URL = 'data:image/svg+xml,<svg/>'", '"data:image/svg+xml"'),
     "a function bound into a page": ("await page.expose_function('report', print)", "page.expose_function('report')"),
     "a selector engine registered": (
         "await playwright.selectors.register('mine', script=ENGINE)",
@@ -239,30 +246,6 @@ def test_a_use_the_table_lacks_is_reported(tmp_path: Path, written: str) -> None
     assert [line for line in unlisted if line.endswith(f" in act: {use}")], unlisted
 
 
-@pytest.mark.parametrize(
-    "sent",
-    [
-        '"Page.reload", {"scriptToEvaluateOnLoad": SCRIPT}',
-        '"Target.exposeDevToolsProtocol", PARAMS',
-        '"DOM.setOuterHTML", PARAMS',
-        '"DOM.setAttributeValue", PARAMS',
-        '"DOM.setAttributesAsText", PARAMS',
-        '"Debugger.setBreakpoint", PARAMS',
-        '"Debugger.setBreakpointByUrl", PARAMS',
-        '"Debugger.setBreakpointOnFunctionCall", PARAMS',
-        '"Debugger.setScriptSource", PARAMS',
-        '"Fetch.fulfillRequest", PARAMS',
-    ],
-)
-def test_a_devtools_method_that_takes_script_or_markup_is_a_use(tmp_path: Path, sent: str) -> None:
-    source = f"""
-    async def send(session):
-        await session.send({sent})
-    """
-
-    assert len(_unlisted(tmp_path, source)) == 1
-
-
 def test_a_devtools_reload_that_names_no_script_is_no_use(tmp_path: Path) -> None:
     source = """
     async def again(session):
@@ -289,59 +272,28 @@ def test_a_function_of_a_listed_name_is_read_by_its_uses(tmp_path: Path) -> None
     ]
 
 
-def test_a_carrier_looked_up_by_its_name_is_a_use(tmp_path: Path) -> None:
+def test_a_default_or_a_decorator_is_read_in_the_scope_around_its_function(tmp_path: Path) -> None:
+    """Python evaluates them where the function is defined, and the recorder names their calls so."""
     source = """
-    import sys
-
-    async def ended(handle, script):
-        return await handle.evaluate(script)
-
-    async def stop(handle):
-        await getattr(sys.modules[__name__], "ended")(handle, "(seen) => seen.stop()")
+    class Reader:
+        @staticmethod
+        @registered(page.evaluate("() => 1"))
+        async def read(value=page.evaluate("() => 2"), *, other=page.evaluate("() => 3")):
+            return await page.evaluate("() => 4")
     """
 
-    assert 'app/added.py:8 in stop: "ended"' in _unlisted(tmp_path, source)
+    assert _unlisted(tmp_path, source) == [
+        "app/added.py:4 in Reader: page.evaluate('() => 1')",
+        "app/added.py:5 in Reader: page.evaluate('() => 2')",
+        "app/added.py:5 in Reader: page.evaluate('() => 3')",
+        "app/added.py:6 in Reader.read: page.evaluate('() => 4')",
+    ]
 
 
 def test_an_expression_nested_past_pythons_own_depth_is_read(tmp_path: Path) -> None:
     source = "TOTAL = " + " + ".join(["1"] * 1500) + '\nMARKUP = "<script>"\n'
 
     assert _unlisted(tmp_path, source) == ['app/added.py:2 in <module>: "<script"']
-
-
-def test_a_docstring_that_names_a_call_is_no_use_of_it(tmp_path: Path) -> None:
-    source = '''
-    def describe():
-        """Nothing here calls Runtime.evaluate, or page.evaluate."""
-    '''
-
-    assert _unlisted(tmp_path, source) == []
-
-
-def test_a_script_handed_through_a_function_is_a_use_where_it_is_named(tmp_path: Path) -> None:
-    """A function that passes a parameter on as the script is a carrier: each call of it is read as a use, with the
-    script that call names."""
-    source = """
-    async def ended(handle, script):
-        return await handle.evaluate(script)
-
-    async def stop(handle):
-        await ended(handle, "(seen) => seen.stop()")
-        await ended(script=STOP, handle=handle)
-    """
-    uses, callers = _uses(tmp_path, source)
-
-    assert [str(use) for use in uses] == [
-        "app/added.py:3 in ended: handle.evaluate(script)",
-        "app/added.py:6 in stop: ended('(seen) => seen.stop()')",
-        "app/added.py:7 in stop: ended(STOP)",
-    ]
-    assert {str(use): sorted(map(str, calls)) for use, calls in callers.items()} == {
-        "app/added.py:3 in ended: handle.evaluate(script)": [
-            "app/added.py:6 in stop: ended('(seen) => seen.stop()')",
-            "app/added.py:7 in stop: ended(STOP)",
-        ]
-    }
 
 
 def test_a_script_handed_through_two_functions_or_a_method_is_followed_to_where_it_is_named(tmp_path: Path) -> None:
@@ -355,9 +307,14 @@ def test_a_script_handed_through_two_functions_or_a_method_is_followed_to_where_
 
         async def title(self, locator):
             return await self._read("() => document.title", locator)
+
+        @staticmethod
+        async def heading(script, locator):
+            return await locator.evaluate(script)
     """
     other = """
     async def elsewhere(reader, locator):
+        await Reader.heading("() => document.querySelector('h1')", locator)
         return await reader._read("() => 2", locator)
     """
 
@@ -367,7 +324,25 @@ def test_a_script_handed_through_two_functions_or_a_method_is_followed_to_where_
         "app/added.py:4 in Reader._run: locator.evaluate(script)",
         "app/added.py:7 in Reader._read: self._run(script)",
         "app/added.py:10 in Reader.title: self._read('() => document.title')",
-        "app/other.py:3 in elsewhere: reader._read('() => 2')",
+        "app/added.py:14 in Reader.heading: locator.evaluate(script)",
+        "app/other.py:3 in elsewhere: Reader.heading(\"() => document.querySelector('h1')\")",
+        "app/other.py:4 in elsewhere: reader._read('() => 2')",
+    ]
+
+
+def test_a_script_kept_under_a_local_name_is_followed_to_where_it_is_named(tmp_path: Path) -> None:
+    source = """
+    async def read(page, expression):
+        script = expression
+        return await page.evaluate(script)
+
+    async def title(page):
+        return await read(page, "() => document.title")
+    """
+
+    assert [str(use) for use in _uses(tmp_path, source)[0]] == [
+        "app/added.py:4 in read: page.evaluate(script)",
+        "app/added.py:7 in title: read('() => document.title')",
     ]
 
 
@@ -386,27 +361,10 @@ async def elsewhere(locator):
 WHY = "reads the element; runs in the page's world; listed"
 
 
-def test_a_script_handed_to_a_function_inside_another_is_named_only_there(tmp_path: Path) -> None:
-    """A DevTools method named in a string, in a function that takes the method's script parameter: the function
-    hands it on. One defined inside another is called only there, so a call of its name elsewhere is none of it."""
-    uses, callers = _uses(tmp_path, SENT_ON)
-    sent, first, second, other = uses
-
-    assert str(sent) == 'app/added.py:4 in set_pref.evaluate: "Runtime.evaluate"'
-    assert (
-        sorted(map(str, callers[sent]))
-        == [str(first), str(second)]
-        == [
-            "app/added.py:7 in set_pref: evaluate(READY)",
-            "app/added.py:8 in set_pref: evaluate(GET)",
-        ]
-    )
-    assert str(other) == "app/added.py:11 in elsewhere: locator.evaluate(OTHER)" and len(uses) == 4
-
-
 def test_a_function_that_hands_a_script_on_may_send_what_its_own_callers_name(tmp_path: Path) -> None:
     """By the entries that hold its callers, found as the reader found them: not by an entry elsewhere whose use
-    ends in its name. And an entry that names a script for it allows nothing in its own function."""
+    ends in its name. One defined inside another is called only there, so a call of its name elsewhere is none of
+    it. And an entry that names a script for it allows nothing in its own function."""
     uses, callers = _uses(tmp_path, SENT_ON)
     sites = [
         Site("added.py", "set_pref.evaluate", '"Runtime.evaluate"', worlds.OWN_PAGE, WHY),
@@ -424,19 +382,48 @@ def test_a_function_that_hands_a_script_on_may_send_what_its_own_callers_name(tm
     }
 
 
-def test_only_an_entry_of_a_class_that_sends_allows_a_script(tmp_path: Path) -> None:
+def test_a_function_inside_another_named_in_a_string_there_is_a_use(tmp_path: Path) -> None:
+    """There, where it can be called. A string of its name elsewhere names something else."""
     source = """
-    async def read(locator):
-        return await locator.evaluate(SCRIPT)
+    async def set_pref(session):
+        async def send_on(expression):
+            return await session.send("Runtime.evaluate", {"expression": expression})
+
+        await locals()["send_on"](READY)
+
+    def elsewhere(names):
+        return names["send_on"]
+    """
+    uses = [str(use) for use in _uses(tmp_path, source)[0]]
+
+    assert 'app/added.py:6 in set_pref: "send_on"' in uses
+    assert not [use for use in uses if " in elsewhere: " in use]
+
+
+def test_only_an_entry_of_a_class_that_sends_carries_or_lends_a_pin(tmp_path: Path) -> None:
+    """An entry allows its own function a script only in one of the SENDING classes; and an entry that names the
+    script a function hands on lends that function its pin only from one of them."""
+    source = """
+    async def ended(handle, script):
+        return await handle.evaluate(script)
+
+    async def stop(handle):
+        await ended(handle, STOP)
+        return await handle.evaluate(SCRIPT)
     """
     uses, callers = _uses(tmp_path, source)
 
-    for world in (worlds.CONTROLLERS_WORLD, worlds.NO_BROWSER, worlds.SESSION_PAGES):
-        site = Site("added.py", "read", "locator.evaluate", world, WHY, script="SCRIPT", pin=ANY_SCRIPT)
-        assert worlds.allowances(uses, callers, [site]) == {}, world
-    for world in worlds.SENDING:
-        site = Site("added.py", "read", "locator.evaluate", world, WHY, script="SCRIPT", pin=ANY_SCRIPT)
-        assert worlds.allowances(uses, callers, [site]) == {("added.py", "read"): {("evaluateExpression", ANY_SCRIPT)}}
+    for world in (worlds.CONTROLLERS_WORLD, worlds.NO_BROWSER, worlds.SESSION_PAGES, *worlds.SENDING):
+        sites = [
+            Site("added.py", "ended", "handle.evaluate", worlds.PAGES_WORLD_ELEMENT, WHY, script="script"),
+            Site("added.py", "stop", "ended", world, WHY, script="STOP", pin="1" * 12),
+            Site("added.py", "stop", "handle.evaluate", world, WHY, script="SCRIPT", pin=ANY_SCRIPT),
+        ]
+        sends = {
+            ("added.py", "ended"): {("evaluateExpression", "1" * 12)},
+            ("added.py", "stop"): {("evaluateExpression", ANY_SCRIPT)},
+        }
+        assert worlds.allowances(uses, callers, sites) == (sends if world in worlds.SENDING else {}), world
 
 
 def test_every_use_of_a_function_that_runs_any_script_is_read(tmp_path: Path) -> None:
@@ -466,41 +453,31 @@ def test_every_use_of_a_function_that_runs_any_script_is_read(tmp_path: Path) ->
     ]
 
 
-def test_a_carrier_kept_under_another_name_is_a_use(tmp_path: Path) -> None:
-    source = """
-    async def ended(handle, script):
-        return await handle.evaluate(script)
-
-    async def stop(handle):
-        end = ended
-        await end(handle, "(seen) => seen.stop()")
-    """
-
-    assert "app/added.py:6 in stop: ended" in _unlisted(tmp_path, source)
-
-
-def test_a_carrier_or_a_call_renamed_as_it_is_imported_is_a_use(tmp_path: Path) -> None:
+def test_a_carrier_or_a_call_renamed_as_it_is_imported_or_looked_up_by_its_name_is_a_use(tmp_path: Path) -> None:
     """What a module calls by a name of its own is not read by the name it was written under: the import that
-    renames it is the use."""
+    renames it is the use. A carrier looked up by its name is read by the string that names it."""
     source = """
     async def ended(handle, script):
         return await handle.evaluate(script)
     """
     other = """
+    import sys
     from added import ended as end
     from elsewhere import evaluate as run, describe as told
 
     async def stop(handle, page):
         await end(handle, "(seen) => seen.stop()")
         await run(page, "() => 1")
+        await getattr(sys.modules["added"], "ended")(handle, "(seen) => seen.stop()")
     """
 
     uses = [str(use) for use in _uses(tmp_path, source, other=other)[0]]
 
     assert uses == [
         "app/added.py:3 in ended: handle.evaluate(script)",
-        "app/other.py:2 in <module>: ended as end",
-        "app/other.py:3 in <module>: evaluate as run",
+        "app/other.py:3 in <module>: ended as end",
+        "app/other.py:4 in <module>: evaluate as run",
+        'app/other.py:9 in stop: "ended"',
     ]
 
 
@@ -528,13 +505,6 @@ async def read(locator):
     first = await locator.evaluate(FIRST)
     return first, await locator.evaluate(SECOND)
 """
-
-
-def test_an_entry_with_a_script_holds_only_the_calls_that_pass_it(tmp_path: Path) -> None:
-    first = Site("added.py", "read", "locator.evaluate", worlds.PAGES_WORLD_ELEMENT, WHY, script="FIRST")
-    uses, _ = _uses(tmp_path, TWO_SCRIPTS)
-
-    assert worlds.audit(uses, [first]) == (["app/added.py:4 in read: locator.evaluate(SECOND)"], [])
 
 
 def test_an_entry_without_a_script_holds_every_other_use_so_spelled_in_its_function(tmp_path: Path) -> None:

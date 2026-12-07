@@ -21,6 +21,7 @@ import asyncio
 import functools
 import inspect
 import json
+import re
 import sys
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -62,9 +63,15 @@ SCRIPT_OPTIONS = {
     "launchPersistentContext": ("serviceWorkers", "selectorEngines"),
 }
 _OPTION_OFF = (None, False, "allow", [])
-# The DevTools methods app/ sends besides those of worlds.DEVTOOLS_SCRIPTS. Any other method a module under app/
-# sends is reported: a method is read here before it is relied on.
-DEVTOOLS_WITHOUT_SCRIPT = frozenset(
+# The messages read for an address for a page or a target, each with its parameter: read as a run where the address
+# holds a document or a script of its own (worlds.HTML_IN_AN_ADDRESS).
+ADDRESS_MESSAGES = {"goto": ("url",)}
+DEVTOOLS_ADDRESSES = {"Page.navigate": "url", "Target.createTarget": "url"}
+_HTML_ADDRESS = re.compile(rf"[\x00-\x20]*(?:{worlds.HTML_IN_AN_ADDRESS})", re.IGNORECASE)
+_AN_ADDRESS = "an address that holds a document or a script of its own runs it in the page's world"
+# The other DevTools methods app/ sends, besides those of worlds.DEVTOOLS_SCRIPTS. A module under app/ that sends a
+# method neither names is reported: a method is read here before it is relied on.
+OTHER_DEVTOOLS_METHODS = frozenset(
     {
         "Accessibility.getFullAXTree",
         "Animation.getPlaybackRate",
@@ -98,7 +105,12 @@ DEVTOOLS_WITHOUT_SCRIPT = frozenset(
 )
 # The parameter by which a DevTools method names the execution context it runs its script in. Chromium passes over
 # another method's, and runs the script in its target's default context.
-_CONTEXT_PARAMETER = {"Runtime.evaluate": "contextId", "Runtime.callFunctionOn": "executionContextId"}
+_CONTEXT_PARAMETER = {
+    "Runtime.evaluate": "contextId",
+    "Runtime.callFunctionOn": "executionContextId",
+    "Runtime.compileScript": "executionContextId",
+    "Runtime.runScript": "executionContextId",
+}
 
 _TESTS = Path(__file__).resolve().parent
 _OWN_FILE = __file__
@@ -210,8 +222,16 @@ def noting_its_caller(method: Any) -> Any:
 
 def install() -> None:
     """Wrap Playwright's async API and its connection, once for the process. A Playwright this cannot wrap stops no
-    test that drives no browser: the reason is kept as `not_installed`, and each real-browser test fails by it."""
+    test that drives no browser: the reason is kept as `not_installed`, each real-browser test fails by it, and what
+    was wrapped before the failure is put back."""
     global not_installed
+    wrapped: list[tuple[type, str, Any]] = []
+
+    def wrap(owner: type, name: str, wrapper: Any) -> None:
+        original = vars(owner)[name]
+        setattr(owner, name, wrapper(original))
+        wrapped.append((owner, name, original))
+
     try:
         from playwright._impl.connection import Connection
         from playwright.async_api import _generated
@@ -223,11 +243,12 @@ def install() -> None:
                 continue
             for name, method in list(vars(api_class).items()):
                 if not name.startswith("__") and inspect.iscoroutinefunction(method):
-                    setattr(api_class, name, noting_its_caller(method))
-        Connection.send_message_to_server = reading_what_it_sends(  # type: ignore[method-assign]
-            Connection.send_message_to_server
-        )
+                    wrap(api_class, name, noting_its_caller)
+        wrap(Connection, "send_message_to_server", reading_what_it_sends)
+        wrap(Connection, "dispatch", hearing_what_it_is_told)
     except Exception as exc:
+        for owner, name, original in reversed(wrapped):
+            setattr(owner, name, original)
         not_installed = (
             f"tests/_page_script_recorder.py could not wrap this Playwright ({exc!r}), so the scripts a real-browser "
             "test sends are not recorded"
@@ -251,6 +272,23 @@ def reading_what_it_sends(send: Any) -> Any:
     return send_message_to_server
 
 
+def hearing_what_it_is_told(dispatch: Any) -> Any:
+    """`dispatch`, the connection's, as a function that also reads each DevTools event a CDP session is told."""
+
+    @functools.wraps(dispatch)
+    def dispatching(self: Any, message: dict[str, Any]) -> None:
+        dispatch(self, message)
+        try:
+            owner = self._objects.get(message.get("guid") or "")
+            if message.get("method") == "event" and getattr(owner, "_type", None) == "CDPSession":
+                told = message.get("params") or {}
+                note_event(owner._guid, str(told.get("method")), told.get("params") or {})
+        except Exception as exc:  # as in reading_what_it_sends
+            _unread.append(f"the recorder could not read an event: {exc!r}")
+
+    return dispatching
+
+
 def _note(owner: Any, method: str, params: Any, reply: Any) -> None:
     params = params or {}
     if owner._type == "CDPSession" and method == "send":
@@ -267,9 +305,19 @@ def _note(owner: Any, method: str, params: Any, reply: Any) -> None:
         held = {option: params[option] for option in SCRIPT_OPTIONS[method] if params.get(option) not in _OPTION_OFF}
         if not held:
             return
+    elif method in ADDRESS_MESSAGES:
+        for name in ADDRESS_MESSAGES[method]:
+            if _holds_a_document(params.get(name)):
+                record(f"{owner._type}.{method}", params[name], PAGES_WORLD, _AN_ADDRESS)
+        return
     else:
         return
     record(f"{owner._type}.{method}", held, PAGES_WORLD, "what Playwright evaluates, it evaluates in the page's world")
+
+
+def _holds_a_document(address: Any) -> bool:
+    """Whether an address holds a document or a script of its own, read as a URL parser reads it."""
+    return isinstance(address, str) and bool(_HTML_ADDRESS.match(re.sub(r"[\t\n\r]", "", address)))
 
 
 def note_devtools(session: str, method: str, params: dict[str, Any], reply: Any) -> None:
@@ -297,14 +345,26 @@ def note_devtools(session: str, method: str, params: dict[str, Any], reply: Any)
         held = params.get(worlds.DEVTOOLS_SCRIPTS[method])
         if held is not None or method not in worlds.DEVTOOLS_OPTIONAL:
             record(f"CDPSession.send {method}", held, *world_named(session, method, params))
-    elif method not in DEVTOOLS_WITHOUT_SCRIPT:
+    elif method in DEVTOOLS_ADDRESSES:
+        if _holds_a_document(address := params.get(DEVTOOLS_ADDRESSES[method])):
+            record(f"CDPSession.send {method}", address, PAGES_WORLD, _AN_ADDRESS)
+    elif method not in OTHER_DEVTOOLS_METHODS:
         caller = _who_asked()
         if caller is not None and caller.in_app:
             _unread.append(
                 f"{caller} sent a DevTools method tests/_page_script_recorder.py has no reading of: {method}. Add "
-                "it to DEVTOOLS_WITHOUT_SCRIPT there, or with the parameter that holds its script to "
+                "it to OTHER_DEVTOOLS_METHODS there, or with the parameter that holds its script to "
                 "DEVTOOLS_SCRIPTS in tests/_page_script_worlds.py"
             )
+
+
+def note_event(session: str, method: str, params: dict[str, Any]) -> None:
+    """Read one DevTools event `session` was told: a context Chromium reports destroyed, or every context of the
+    session it reports cleared, is no longer the controller's world there."""
+    if method == "Runtime.executionContextDestroyed":
+        _CONTROLLERS_WORLDS.discard((session, params.get("executionContextId")))
+    elif method == "Runtime.executionContextsCleared":
+        _CONTROLLERS_WORLDS.difference_update({vouched for vouched in _CONTROLLERS_WORLDS if vouched[0] == session})
 
 
 def world_named(session: str, method: str, params: dict[str, Any]) -> tuple[str, str]:

@@ -62,10 +62,12 @@ make release-audit   # launch-prep audit; run before any release PR
 - **Script-world recorder:** the real-browser tests record the scripts the controller sends through Playwright
   (`controller/tests/_page_script_recorder.py`). At every Playwright bump, re-check what it wraps and reads:
   `Connection.send_message_to_server(object, method, params, options)` and the future it returns (a `CDPSession.send`
-  answers `{"result": ...}`), `ChannelOwner._type` and `_guid`, the coroutine methods of
+  answers `{"result": ...}`), `Connection.dispatch(message)` and the `event` messages it hands a `CDPSession`
+  (`{"method": ..., "params": ...}`), `Connection._objects`, `ChannelOwner._type` and `_guid`, the coroutine methods of
   `playwright.async_api._generated`, and the messages and parameters in its tables (a host test holds them against
   `playwright._impl._protocol`). Then run `controller/tests/test_page_script_worlds_chromium.py`, which holds its
-  readings, and the scripts Playwright itself compiles in a page, against Chromium.
+  readings, and the scripts Playwright itself compiles in a page, against Chromium; it reads the text of
+  Playwright's injected and utility scripts from the driver's `coreBundle.js`.
 - **Codex pin:** with `INSTALL_AGENT_CLIS=true` the controller image installs codex-cli from Codex's GitHub release,
   checked against four sha256 ARGs (each architecture's tarball and the binary in it). A Codex bump changes
   `CODEX_CLI_VERSION` and all four sums in one commit, each binary first verified against the release's `.sigstore`

@@ -20,6 +20,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
+from typing import Any
 
 import app
 from tests._module_strings import PY, module_strings
@@ -38,8 +39,9 @@ SESSION_PAGES = "a session's contexts and pages"
 SENDING = (PAGES_WORLD_ELEMENT, PAGES_WORLD_PAGE, OWN_PAGE)
 
 # An entry's `pin` is what its use may send: the `digest` of one fixed text, or one of these two. An entry without a
-# pin sends nothing of its own.
-ANY_SCRIPT = "any script"  # one put together as the program runs: every reference to its function is then a use
+# pin sends nothing of its own. A script put together as the program runs: every reference to its function is then a
+# use, and that function's source is pinned in SOURCES.
+ANY_SCRIPT = "any script"
 PLAYWRIGHTS_OWN = "a script of Playwright's own"
 
 # Playwright's calls that run a script in a page's main world, or put markup there that can hold one, each with the
@@ -122,13 +124,20 @@ DEVTOOLS_SCRIPTS = {
 DEVTOOLS_OPTIONAL = frozenset(
     {"Page.reload", "Debugger.setBreakpoint", "Debugger.setBreakpointByUrl", "Debugger.setBreakpointOnFunctionCall"}
 )
+# An address that holds a script, or a document of its own that can hold one.
+HTML_IN_AN_ADDRESS = r"javascript:|data:\s*(?:text/html|application/xhtml\+xml|image/svg\+xml)"
 # In a string: those methods (Page.reload by its parameter) and the one that makes a world; the selector engines
-# that run in the page's world; a script element, in markup or made by a script; a script in an address.
+# that run in the page's world; a script element, in markup or made by createElement or createElementNS; a handler
+# attribute in markup or set by setAttribute; insertAdjacentHTML, an innerHTML or outerHTML assignment,
+# document.write, setHTMLUnsafe, parseHTMLUnsafe and createContextualFragment; and such an address.
 SCRIPT_TEXTS = re.compile(
     r"Runtime\.evaluate|callFunctionOn|compileScript|runScript|(?:add)?scriptToEvaluateOn\w+|evaluateOnCallFrame"
     r"|Runtime\.addBinding|exposeDevToolsProtocol|createIsolatedWorld|setDocumentContent"
     r"|setOuterHTML|setAttributeValue|setAttributesAsText|Debugger\.setBreakpoint\w*|setScriptSource|fulfillRequest"
-    r"|_react\s*=|_vue\s*=|<script|createElement(?:NS)?\([^)]*?['\"`]script|javascript:",
+    r"|_react\s*=|_vue\s*=|<script|createElement(?:NS)?\([^;]*?['\"`]script"
+    r"|<[a-z][^>]*?[\s/]on[a-z]+\s*=|setAttribute(?:NS)?\([^)]*?['\"`]on[a-z]+['\"`]"
+    r"|insertAdjacentHTML|\.(?:inner|outer)HTML\s*\+?=(?!=)|document\.write|setHTMLUnsafe|parseHTMLUnsafe"
+    rf"|createContextualFragment|{HTML_IN_AN_ADDRESS}",
     re.IGNORECASE,
 )
 # What to do about a use or a run SITES does not hold.
@@ -209,16 +218,19 @@ class _Module:
         stack: list[tuple[ast.AST, tuple[ast.AST, ...]]] = [(tree, ())]
         while stack:
             node, scopes = stack.pop()
+            around = _evaluated_around(node)
             for child in ast.iter_child_nodes(node):
+                # A function's decorators, defaults and annotations, and a class's bases, run in the scope around it.
+                within = scopes[:-1] if id(child) in around else scopes
                 self._parents[id(child)] = node
-                self._scopes[id(child)] = scopes
+                self._scopes[id(child)] = within
                 for name in _names_of(child):
                     self._named.setdefault(name, []).append(child)
                 if isinstance(child, ast.Constant) and isinstance(child.value, bytes):
                     literals[id(child)] = (child, child.value.decode("latin-1"))
                 if _is_sum(child) and not _is_sum(node):
                     sums.append(child)
-                stack.append((child, (*scopes, child) if isinstance(child, (*_NAMED_SCOPES, ast.Lambda)) else scopes))
+                stack.append((child, (*within, child) if isinstance(child, (*_NAMED_SCOPES, ast.Lambda)) else within))
         # A chain of `+` is read as the one text it makes, with PY for an operand that is no literal.
         for chain in sums:
             operands = _operands(chain)
@@ -279,6 +291,7 @@ class _Module:
             if isinstance(scope, ast.ClassDef):
                 continue
             parameters = _parameters(scope)
+            names = [*names, *(bound for name in names if (bound := self._bound_from(scope, name)))]
             name = next((name for name in names if name in parameters), None)
             if name is None:
                 continue
@@ -295,25 +308,39 @@ class _Module:
             )
         return None
 
+    def _bound_from(self, scope: ast.AST, name: str) -> str | None:
+        """The bare name that `name` is bound to by its one plain assignment in `scope` itself, where it has one."""
+        bound = [
+            assigned.value
+            for assigned in ast.walk(scope)
+            if isinstance(assigned, ast.Assign)
+            and [ast.unparse(target) for target in assigned.targets] == [name]
+            and self._scopes.get(id(assigned), ())[-1:] == (scope,)
+        ]
+        return bound[0].id if len(bound) == 1 and isinstance(bound[0], ast.Name) else None
+
     def calls_of(self, carrier: _Carrier) -> Iterator[tuple[Found, ast.AST]]:
         """Every use of a carrier's name: a call with the script it passes, anything else (an alias, a string that
-        names it) with none."""
+        names it) with none. One defined inside another function is read there only."""
         if carrier.within is not None and carrier.within[0] != self.path:
             return
+
+        def within(node: ast.AST) -> bool:
+            return carrier.within is None or f"{self.function_of(node)}.".startswith(f"{carrier.within[1]}.")
+
         for node in self._named.get(carrier.name, ()):
-            if carrier.within is not None and not (
-                isinstance(node, ast.Name) and f"{self.function_of(node)}.".startswith(f"{carrier.within[1]}.")
-            ):
+            if not within(node) or (carrier.within is not None and not isinstance(node, ast.Name)):
                 continue
             call = self._call_of(node)
             script = None
             if call is not None and carrier.parameter is not None:
                 script = _argument(call, carrier.position, (carrier.parameter,))
-            yield self._found(node, _spelled(node, carrier.name), script, LISTED.get(carrier.name, ())), node
-        if carrier.within is None:
-            for node, text in self.strings:
-                if _DOTTED_NAME.fullmatch(text) and carrier.name in text.split("."):
-                    yield self._found(node, f'"{text}"', None), node
+            yield self._found(node, _spelled(node, carrier.name), script), node
+        for node, text in self.strings:
+            # A string that is a use in its own right (a DevTools method) is read as that.
+            named = _DOTTED_NAME.fullmatch(text) and carrier.name in text.split(".") and not SCRIPT_TEXTS.search(text)
+            if named and within(node):
+                yield self._found(node, f'"{text}"', None), node
 
 
 def _names_of(node: ast.AST) -> tuple[str, ...]:
@@ -332,6 +359,18 @@ def _names_of(node: ast.AST) -> tuple[str, ...]:
     if isinstance(node, ast.keyword) and node.arg in OPTIONS:
         return (node.arg,)
     return ()
+
+
+def _evaluated_around(node: ast.AST) -> set[int]:
+    """The parts of a function, a lambda or a class that Python evaluates in the scope around it, as it is defined."""
+    if isinstance(node, (*_FUNCTIONS, ast.Lambda)):
+        returns = getattr(node, "returns", None)
+        parts = [*getattr(node, "decorator_list", ()), node.args, *([returns] if returns else [])]
+    elif isinstance(node, ast.ClassDef):
+        parts = [*node.decorator_list, *node.bases, *node.keywords]
+    else:
+        return set()
+    return {id(part) for part in parts}
 
 
 def _spelled(node: ast.AST, name: str) -> str:
@@ -669,8 +708,7 @@ def text_of(site: Site) -> str:
     node = ast.parse(site.script or "", mode="eval").body
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
-    dotted = "app." + site.path.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
-    imported = importlib.import_module(dotted)
+    imported = _imported(site.path)
     name = site.script
     if not hasattr(imported, str(name)):
         module = next(module for module in _application() if module.path == site.path)
@@ -688,33 +726,74 @@ def text_of(site: Site) -> str:
     return text
 
 
+def _imported(path: str) -> Any:
+    return importlib.import_module("app." + path.removesuffix(".py").removesuffix("/__init__").replace("/", "."))
+
+
+def _shape(node: Any) -> str:
+    """A syntax tree as text that stays the same whichever Python parses it: each node's type and the fields that
+    hold something, without places in the file."""
+    if isinstance(node, ast.AST):
+        fields = [
+            f"{name}={_shape(value)}" for name, value in ast.iter_fields(node) if value is not None and value != []
+        ]
+        return f"{type(node).__name__}({', '.join(fields)})"
+    if isinstance(node, list):
+        return f"[{', '.join(map(_shape, node))}]"
+    return repr(node)
+
+
+def source_digest(path: str, function: str) -> str:
+    """The pin of a function's source: the digest of its syntax tree (not of its comments or layout), with the text
+    of each module-level string it names, as its module is imported."""
+    module = next(module for module in _application() if module.path == path)
+    [node] = [
+        node
+        for node in ast.walk(module.tree)
+        if isinstance(node, _FUNCTIONS)
+        and f"{module.function_of(node)}.{node.name}".removeprefix(f"{MODULE_LEVEL}.") == function
+    ]
+    imported = _imported(path)
+    texts = sorted(
+        f"{name.id} = {value!r}"
+        for name in ast.walk(node)
+        if isinstance(name, ast.Name) and isinstance(value := getattr(imported, name.id, None), str)
+    )
+    return digest("\n".join([_shape(node), *dict.fromkeys(texts)]))
+
+
+# The source of each function an ANY_SCRIPT entry is in, and of each function listed here that such an entry takes
+# its script's text from, by `source_digest`: a change to a template there is a change to its digest here.
+SOURCES = {
+    (_GATEWAY, "McpToolGateway._eval_js"): "085db9f86cde",
+    (_GATEWAY, "McpToolGateway._set_local_storage"): "577d5c23269d",
+    ("cdp/passthrough.py", "CDPPassthrough._read_element"): "cdc179a98b31",
+    ("stealth/fingerprint.py", "apply_fingerprint"): "cad430470385",
+    ("stealth/fingerprint.py", "FingerprintConfig.init_script"): "52566640035b",
+}
+
+
 def allowances(
     uses: tuple[Found, ...] | list[Found], callers: dict[Found, list[Found]], sites: list[Site]
 ) -> dict[tuple[str, str], frozenset[tuple[str, str]]]:
     """What each function (module, function) may send outside the controller's world, by `sites`: each a kind of
     message with a pin. Only the entries of the SENDING classes count, each for the messages its use sends by and
-    with its own pin. An entry that hands a parameter on takes the pins of the entries where its callers name the
-    script, and those entries allow nothing in their own functions."""
+    with its own pin. An entry that hands a parameter on takes the pins of the entries of those classes where its
+    callers name the script, and those entries allow nothing in their own functions."""
     held, _ = holdings(uses, sites)
-    holder = {use: site for site, uses_held in held.items() for use in uses_held}
+    holder = {use: site for site, uses_held in held.items() for use in uses_held if site.world in SENDING}
     naming = {use for calls in callers.values() for use in calls}
 
-    def pins(site: Site, use: Found, seen: tuple[Found, ...] = ()) -> set[str]:
+    def pins(site: Site, use: Found) -> set[str]:
         if site.pin is not None:
             return {site.pin}
-        return {
-            pin
-            for caller in callers.get(use, ())
-            if caller in holder and caller not in seen
-            for pin in pins(holder[caller], caller, (*seen, caller))
-        }
+        return {pin for caller in callers.get(use, ()) if caller in holder and (pin := holder[caller].pin) is not None}
 
     may: dict[tuple[str, str], set[tuple[str, str]]] = {}
-    for site in sites:
-        for use in held[site] if site.world in SENDING else ():
-            if use not in naming:
-                sends = {(kind, pin) for kind in use.kinds for pin in pins(site, use)}
-                may.setdefault((site.path, site.function), set()).update(sends)
+    for use, site in holder.items():
+        sends = set() if use in naming else {(kind, pin) for kind in use.kinds for pin in pins(site, use)}
+        if sends:
+            may.setdefault((site.path, site.function), set()).update(sends)
     return {function: frozenset(sends) for function, sends in may.items()}
 
 
