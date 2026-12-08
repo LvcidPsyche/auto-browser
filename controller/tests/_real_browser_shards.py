@@ -10,9 +10,8 @@ A shard that skipped its tests would pass all the same. So where they must run (
 or a shard is given), a real-browser test reported skipped fails, an expected failure included (no report tells whether
 the test it stands for ran), and so does anything skipped at collection.
 
-A test also fails, in the phase it happened in, when the controller's code ran a script outside its own world that
-tests/_page_script_worlds.py does not hold for the function that asked (tests/_page_script_recorder.py); and a
-real-browser test fails where that recorder could not be installed.
+A test also fails in its phase by the lines tests/_page_script_recorder.py returns from `take_unlisted`, and a
+real-browser test by the recorder's `not_installed`.
 """
 
 from __future__ import annotations
@@ -101,9 +100,8 @@ def pytest_make_collect_report(
 @pytest.hookimpl(wrapper=True, tryfirst=True)  # around pytest's own, which sets skipped and wasxfail after its yield
 def pytest_runtest_makereport(item: pytest.Item) -> Generator[None, pytest.TestReport, pytest.TestReport]:
     """Turn a real-browser test reported skipped, an expected failure included, into a failure where they must run,
-    as pytest turns a strict xfail that passed into one. Then fail any test in whose phase the controller's code
-    ran a script the table of its script worlds does not hold, and a real-browser test whose scripts were not
-    recorded (tests/_page_script_recorder.py)."""
+    as pytest turns a strict xfail that passed into one. Then fail the report by the recorder's `take_unlisted`
+    lines, and a real-browser test's by its `not_installed` (tests/_page_script_recorder.py)."""
     report = yield
     if report.skipped and is_real_browser(item) and _must_run(item.config):
         if hasattr(report, "wasxfail"):

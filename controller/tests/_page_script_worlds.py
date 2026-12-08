@@ -1,13 +1,8 @@
-"""Where the controller's own code runs script in a browser, and the world each place runs it in.
+"""SITES, a table of script uses under app/ by world, and the source reader that finds them.
 
-The controller has an isolated world of its own for its scripts (app/browser/element_world.py); what Playwright
-evaluates for it (a locator's or a handle's `evaluate`, an init script) runs in the page's main world. SITES lists
-the places under app/ that do either, by module, function and the use as it is written, each with its class and what
-it does.
-
-`found()` reads the modules for the uses the constants below describe, and `audit()` compares them with SITES:
-tests/test_page_script_worlds.py fails for a use SITES lacks, and for an entry whose use is gone.
-tests/_page_script_recorder.py records what a real browser was sent, and judges each run by `allowed()`.
+The controller has an isolated world for its scripts (app/browser/element_world.py); what Playwright evaluates runs
+in the page's main world. `found()` parses app/ for the names and strings the constants below list, `audit()`
+compares the result with SITES, and tests/_page_script_recorder.py judges a recorded run by `allowed()`.
 """
 
 from __future__ import annotations
@@ -25,29 +20,25 @@ from typing import Any
 import app
 from tests._module_strings import PY, module_strings
 
-# The package that is imported, so that what is read is what runs.
+# The folder of the imported `app` package.
 APP = Path(app.__file__).resolve().parent
 
-# The classes of SITES. An entry is in the class of the world its script runs in, or of the page it is sent to.
+# The classes of SITES entries, by world or by page.
 CONTROLLERS_WORLD = "the controller's world"
 PAGES_WORLD_ELEMENT = "the page's world: what Playwright evaluates on an element"
 PAGES_WORLD_PAGE = "the page's world: the page's own state and scripts"
 OWN_PAGE = "a page of the controller's own, which no session browses"
 NO_BROWSER = "no browser: a method of the same name, or markup the controller serves"
 SESSION_PAGES = "a session's contexts and pages"
-# The classes by whose entries a function may send a script outside the controller's world (`allowed`).
+# The classes whose entries give pins to `allowances`.
 SENDING = (PAGES_WORLD_ELEMENT, PAGES_WORLD_PAGE, OWN_PAGE)
 
-# An entry's `pin` is what its use may send: the `digest` of one fixed text, or one of these two. An entry without a
-# pin sends nothing of its own. A script put together as the program runs: every reference to its function is then a
-# use, and that function's source is pinned in SOURCES.
+# An entry's `pin`: the `digest` of a fixed text, or one of these two. For an ANY_SCRIPT entry, `found()` reads
+# references to its function as uses, and SOURCES pins that function's source.
 ANY_SCRIPT = "any script"
 PLAYWRIGHTS_OWN = "a script of Playwright's own"
 
-# Playwright's calls that run a script in a page's main world, or put markup there that can hold one, each with the
-# messages that carry it to the driver. From all_inner_texts on, the script is one of Playwright's own, or the
-# markup is served to the page: Chromium compiles it in the frame's default context (Debugger.scriptParsed, under
-# Playwright 1.65.2), where a plain click or a text read compiles only in Playwright's own isolated world.
+# Playwright calls `uses()` reads, with the messages the recorder reads for them.
 SCRIPT_CALLS = {
     "evaluate": ("evaluateExpression",),
     "evaluate_handle": ("evaluateExpressionHandle",),
@@ -68,15 +59,12 @@ SCRIPT_CALLS = {
     "route_from_har": ("harOpen", "fulfill"),
     "route_web_socket": ("setWebSocketInterceptionPatterns",),
 }
-# Where the script is among a call's arguments when it is not the first, and the keywords that name it.
+# The script argument's position where it is not first, and its keyword names.
 _SCRIPT_POSITION = {"eval_on_selector": 1, "eval_on_selector_all": 1}
 _SCRIPT_KEYWORDS = ("expression", "script", "content", "html", "body", "path", "url")
 # Calls that make a context of pages.
 CONTEXT_CALLS = frozenset({"new_context", "launch_persistent_context"})
-# Read where it is an attribute: Playwright's registry of selector engines (an engine's script runs in a page), a
-# context's trace (Playwright takes its snapshots with a script of its own in each document) and clock (installed
-# by one), `new_page`, which on a browser makes a context of its own, and the two calls that, made on an element's
-# handle, ask Playwright for the handle's frame, which it finds with an expression of its own.
+# Names `uses()` reads where they are attributes, with the messages the recorder reads for them.
 ATTRIBUTES = {
     "owner_frame": ("ownerFrame",),
     "set_input_files": ("ownerFrame",),
@@ -93,13 +81,13 @@ ATTRIBUTES = {
     ),
     "new_page": (),
 }
-# Read where it is a keyword: a context option that, set to "block", Playwright applies with a script of its own.
+# Names `uses()` reads where they are keywords, with the messages the recorder reads for them.
 OPTIONS = {"service_workers": ("newContext", "launchPersistentContext")}
-# Every name read, with the messages its use can send a script by.
+# The names `uses()` reads, with their messages.
 LISTED: dict[str, tuple[str, ...]] = {**SCRIPT_CALLS, **dict.fromkeys(CONTEXT_CALLS, ()), **ATTRIBUTES, **OPTIONS}
 
-# The DevTools methods that run a script, add one to a document, bind a function into a page, or write markup or a
-# handler there, each with the parameter that holds it. Without that parameter, one of DEVTOOLS_OPTIONAL sends none.
+# DevTools methods the recorder records, with the parameter it records as the script. One of DEVTOOLS_OPTIONAL is
+# recorded where it has that parameter.
 DEVTOOLS_SCRIPTS = {
     "Runtime.evaluate": "expression",
     "Runtime.callFunctionOn": "functionDeclaration",
@@ -124,12 +112,9 @@ DEVTOOLS_SCRIPTS = {
 DEVTOOLS_OPTIONAL = frozenset(
     {"Page.reload", "Debugger.setBreakpoint", "Debugger.setBreakpointByUrl", "Debugger.setBreakpointOnFunctionCall"}
 )
-# An address that holds a script, or a document of its own that can hold one.
+# The address prefixes the reader and the recorder match.
 HTML_IN_AN_ADDRESS = r"javascript:|data:\s*(?:text/html|application/xhtml\+xml|image/svg\+xml)"
-# In a string: those methods (Page.reload by its parameter) and the one that makes a world; the selector engines
-# that run in the page's world; a script element, in markup or made by createElement or createElementNS; a handler
-# attribute in markup or set by setAttribute; insertAdjacentHTML, an innerHTML or outerHTML assignment,
-# document.write, setHTMLUnsafe, parseHTMLUnsafe and createContextualFragment; and such an address.
+# The texts `uses()` matches in a string.
 SCRIPT_TEXTS = re.compile(
     r"Runtime\.evaluate|callFunctionOn|compileScript|runScript|(?:add)?scriptToEvaluateOn\w+|evaluateOnCallFrame"
     r"|Runtime\.addBinding|exposeDevToolsProtocol|createIsolatedWorld|setDocumentContent"
@@ -172,8 +157,8 @@ class Site:
 
 @dataclass(frozen=True)
 class Found:
-    """A use as the source holds it. `script` is the argument a call passes as its script, as written: "" for a call
-    that passes none, None for a use that is no call. `kinds` are the messages it can send a script by."""
+    """A use the reader found. `script`: a call's script argument as written, "" for none, None for a use that is no
+    call. `kinds`: its messages."""
 
     path: str
     function: str
@@ -192,9 +177,8 @@ def _passing(script: str | None) -> str:
 
 @dataclass(frozen=True)
 class _Carrier:
-    """A function whose every use is read. One that hands its parameter `parameter` (argument `position` of a call
-    of it) on as a script is read for the script each call names; one defined inside another function (`within`:
-    its module and that function) is called only there. One with no parameter is read by its name alone."""
+    """A function whose uses `calls_of` reads. `parameter` (argument `position`) is read as the script a call passes;
+    `within` (module, function) is where a nested function's uses are read."""
 
     name: str
     parameter: str | None = None
@@ -203,24 +187,24 @@ class _Carrier:
 
 
 class _Module:
-    """One module's uses. Each node is read with the named scopes it is in (classes and functions, not lambdas)."""
+    """One parsed module, with the parents, scopes and names of its nodes."""
 
     def __init__(self, path: str, tree: ast.Module) -> None:
         self.path = path
         self.tree = tree
         self._parents: dict[int, ast.AST] = {}
         self._scopes: dict[int, tuple[ast.AST, ...]] = {}
-        # Every attribute, name, renamed import, class pattern and option read, by its name.
+        # Nodes by the names `_names_of` gives them.
         self._named: dict[str, list[ast.AST]] = {}
         literals = {id(node): (node, text) for node, text in module_strings(tree)}
         sums: list[ast.BinOp] = []
-        # One walk, kept off Python's own stack: an expression may nest deeper than a function may call itself.
+        # An explicit stack: an expression can nest past Python's recursion limit.
         stack: list[tuple[ast.AST, tuple[ast.AST, ...]]] = [(tree, ())]
         while stack:
             node, scopes = stack.pop()
             around = _evaluated_around(node)
             for child in ast.iter_child_nodes(node):
-                # A function's decorators, defaults and annotations, and a class's bases, run in the scope around it.
+                # `_evaluated_around` parts belong to the enclosing scope.
                 within = scopes[:-1] if id(child) in around else scopes
                 self._parents[id(child)] = node
                 self._scopes[id(child)] = within
@@ -236,7 +220,7 @@ class _Module:
             operands = _operands(chain)
             if any(id(operand) in literals for operand in operands):
                 literals[id(chain)] = (chain, "".join(literals.pop(id(operand), (None, PY))[1] for operand in operands))
-        # Every string and bytes literal, docstrings aside (tests/_module_strings.py).
+        # String and bytes literals, docstrings aside (tests/_module_strings.py).
         self.strings = list(literals.values())
 
     def function_of(self, node: ast.AST) -> str:
@@ -251,7 +235,7 @@ class _Module:
         return Found(self.path, self.function_of(node), use, script, node.lineno, kinds)
 
     def uses(self) -> Iterator[tuple[Found, ast.AST]]:
-        """Every use of a listed name or text, with its node."""
+        """The uses of LISTED names and of SCRIPT_TEXTS matches in strings, with their nodes."""
         for name, kinds in LISTED.items():
             for node in self._named.get(name, ()):
                 if name in ATTRIBUTES and not isinstance(node, ast.Attribute):
@@ -276,11 +260,7 @@ class _Module:
                 yield self._found(node, f'"{spelled}"', None, held[spelled]), node
 
     def carrier_of(self, found: Found, node: ast.AST) -> _Carrier | None:
-        """The function whose parameter a use hands on as its script: the nearest function around it that takes a
-        parameter of that name. The name is the script a call passes, where that is a bare name; for a DevTools
-        method named in a string, the name of the method's own script parameter (`expression`), which the function
-        around it then takes and sends. None where no function takes it (a lambda's is none: nothing calls a lambda
-        by name)."""
+        """The `_Carrier` for the nearest enclosing function whose parameter a use passes as its script, or None."""
         if found.script is None:
             names = [DEVTOOLS_SCRIPTS[kind] for kind in found.kinds if kind in DEVTOOLS_SCRIPTS]
         else:
@@ -320,8 +300,7 @@ class _Module:
         return bound[0].id if len(bound) == 1 and isinstance(bound[0], ast.Name) else None
 
     def calls_of(self, carrier: _Carrier) -> Iterator[tuple[Found, ast.AST]]:
-        """Every use of a carrier's name: a call with the script it passes, anything else (an alias, a string that
-        names it) with none. One defined inside another function is read there only."""
+        """The uses of a carrier's name, with the script a call passes, within `carrier.within` where it is set."""
         if carrier.within is not None and carrier.within[0] != self.path:
             return
 
@@ -337,16 +316,14 @@ class _Module:
                 script = _argument(call, carrier.position, (carrier.parameter,))
             yield self._found(node, _spelled(node, carrier.name), script), node
         for node, text in self.strings:
-            # A string that is a use in its own right (a DevTools method) is read as that.
+            # A string SCRIPT_TEXTS matches is left to `uses()`.
             named = _DOTTED_NAME.fullmatch(text) and carrier.name in text.split(".") and not SCRIPT_TEXTS.search(text)
             if named and within(node):
                 yield self._found(node, f'"{text}"', None), node
 
 
 def _names_of(node: ast.AST) -> tuple[str, ...]:
-    """The names a node reads: an attribute's, a bare name's where it is read (its assignment is no use of it), the
-    name an import brings in under another one, the attributes a class pattern takes out, and a keyword that is one
-    of OPTIONS."""
+    """The names `_Module` indexes a node by."""
     if isinstance(node, ast.Attribute):
         return (node.attr,)
     if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
@@ -362,7 +339,7 @@ def _names_of(node: ast.AST) -> tuple[str, ...]:
 
 
 def _evaluated_around(node: ast.AST) -> set[int]:
-    """The parts of a function, a lambda or a class that Python evaluates in the scope around it, as it is defined."""
+    """The ids of a definition's parts that Python evaluates in the enclosing scope."""
     if isinstance(node, (*_FUNCTIONS, ast.Lambda)):
         returns = getattr(node, "returns", None)
         parts = [*getattr(node, "decorator_list", ()), node.args, *([returns] if returns else [])]
@@ -433,10 +410,9 @@ def read(
     not_followed: frozenset[tuple[str, str, str]] = frozenset(),
     any_script: frozenset[str] = frozenset(),
 ) -> tuple[list[Found], dict[Found, list[Found]]]:
-    """Every use under `root`, in the order of its modules and lines; and for each use that hands a parameter on as
-    its script, the uses of the function whose parameter it is (the carrier), where the script is named. A use
-    spelled as one of `not_followed` (module, function, use) is read, and makes no carrier. Every use of a function
-    named in `any_script` is read too."""
+    """Parses `root` and returns the uses found, sorted, and for a use with a carrier, the carrier's uses. A use in
+    `not_followed` (module, function, use) makes no carrier; the functions named in `any_script` are read as
+    carriers by name."""
     return _read(_parsed(root), not_followed, any_script)
 
 
@@ -475,8 +451,8 @@ def _read(
 
 
 def holdings(uses: tuple[Found, ...] | list[Found], sites: list[Site]) -> tuple[dict[Site, list[Found]], list[Found]]:
-    """The uses each entry holds, and the uses none holds. An entry with a script holds the calls that pass exactly
-    that script; one with none holds every other use of its spelling in its function."""
+    """Matches uses to entries, by script where an entry has one, else by module, function and spelling. Returns the
+    matches by entry, and the unmatched uses."""
     exact = {(site.path, site.function, site.use, site.script): site for site in sites if site.script is not None}
     whole = {(site.path, site.function, site.use): site for site in sites if site.script is None}
     held: dict[Site, list[Found]] = {site: [] for site in sites}
@@ -489,8 +465,7 @@ def holdings(uses: tuple[Found, ...] | list[Found], sites: list[Site]) -> tuple[
 
 
 def audit(uses: tuple[Found, ...] | list[Found], sites: list[Site]) -> tuple[list[str], list[str]]:
-    """What `sites` lacks of `uses`, and what it holds that `uses` does not: two lists of lines, empty where the two
-    agree."""
+    """Compares `uses` with `sites`: the unmatched uses, and the entries whose match count differs from `count`."""
     held, unheld = holdings(uses, sites)
     stale = [
         f"app/{site.path} in {site.function}: {site.use}{_passing(site.script)}: "
@@ -520,8 +495,7 @@ _SAME_NAME = "a method of the same name, which reaches no browser"
 _SERVED = "markup of a page the controller serves to an operator's browser"
 _A_PAGE = "opens a page in that context"
 
-# Each row: module, function, use, the script a call passes (None: every other use so spelled there), how many, the
-# pin of what it sends, and what it does.
+# Row: module, function, use, script (None: matched by spelling), count, pin, why.
 SITES: list[Site] = [
     *_sites(
         PAGES_WORLD_ELEMENT,
@@ -688,14 +662,14 @@ def _application() -> list[_Module]:
 
 
 def strings() -> list[str]:
-    """Every string and bytes literal under app/, docstrings aside."""
+    """The string and bytes literals under app/, docstrings aside."""
     return [text for module in _application() for _, text in module.strings]
 
 
 @cache
 def found() -> tuple[tuple[Found, ...], dict[Found, list[Found]]]:
-    """`read` of the application, once. What SITES places in the controller's world is not followed as a carrier:
-    what such a call passes first is the page. Every use of a function with an ANY_SCRIPT entry is read."""
+    """`read` of app/, cached, with the SITES uses in the controller's world as `not_followed` and the functions of
+    its ANY_SCRIPT entries as `any_script`."""
     isolated = frozenset((site.path, site.function, site.use) for site in SITES if site.world == CONTROLLERS_WORLD)
     any_script = frozenset(site.function.rpartition(".")[2] for site in SITES if site.pin == ANY_SCRIPT)
     uses, callers = _read(_application(), isolated, any_script)
@@ -703,8 +677,7 @@ def found() -> tuple[tuple[Found, ...], dict[Found, list[Found]]]:
 
 
 def text_of(site: Site) -> str:
-    """The one text an entry's script names in its module: a string written in place, a module-level name that holds
-    one as the module is imported, or a local name its function binds once, to such a name."""
+    """The string an entry's `script` resolves to in its imported module; ValueError where it resolves to none."""
     node = ast.parse(site.script or "", mode="eval").body
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
@@ -731,8 +704,7 @@ def _imported(path: str) -> Any:
 
 
 def _shape(node: Any) -> str:
-    """A syntax tree as text that stays the same whichever Python parses it: each node's type and the fields that
-    hold something, without places in the file."""
+    """A syntax tree as text: node types and non-empty fields, without positions."""
     if isinstance(node, ast.AST):
         fields = [
             f"{name}={_shape(value)}" for name, value in ast.iter_fields(node) if value is not None and value != []
@@ -744,8 +716,7 @@ def _shape(node: Any) -> str:
 
 
 def source_digest(path: str, function: str) -> str:
-    """The pin of a function's source: the digest of its syntax tree (not of its comments or layout), with the text
-    of each module-level string it names, as its module is imported."""
+    """The digest of a function's `_shape` and of the module-level strings it names."""
     module = next(module for module in _application() if module.path == path)
     [node] = [
         node
@@ -762,8 +733,7 @@ def source_digest(path: str, function: str) -> str:
     return digest("\n".join([_shape(node), *dict.fromkeys(texts)]))
 
 
-# The source of each function an ANY_SCRIPT entry is in, and of each function listed here that such an entry takes
-# its script's text from, by `source_digest`: a change to a template there is a change to its digest here.
+# `source_digest` pins, by (module, function).
 SOURCES = {
     (_GATEWAY, "McpToolGateway._eval_js"): "085db9f86cde",
     (_GATEWAY, "McpToolGateway._set_local_storage"): "577d5c23269d",
@@ -776,10 +746,8 @@ SOURCES = {
 def allowances(
     uses: tuple[Found, ...] | list[Found], callers: dict[Found, list[Found]], sites: list[Site]
 ) -> dict[tuple[str, str], frozenset[tuple[str, str]]]:
-    """What each function (module, function) may send outside the controller's world, by `sites`: each a kind of
-    message with a pin. Only the entries of the SENDING classes count, each for the messages its use sends by and
-    with its own pin. An entry that hands a parameter on takes the pins of the entries of those classes where its
-    callers name the script, and those entries allow nothing in their own functions."""
+    """Maps (module, function) to the (kind, pin) pairs its SENDING-class entries give. A carrier's entry takes its
+    callers' pins, and the callers' entries give their own function none."""
     held, _ = holdings(uses, sites)
     holder = {use: site for site, uses_held in held.items() for use in uses_held if site.world in SENDING}
     naming = {use for calls in callers.values() for use in calls}
@@ -803,6 +771,5 @@ def _allowances() -> dict[tuple[str, str], frozenset[tuple[str, str]]]:
 
 
 def allowed(path: str, function: str) -> frozenset[tuple[str, str]]:
-    """What `function` of the module `path` may send outside the controller's world, by SITES (`allowances`). The
-    pins are the table's: a name that holds another text by the time a script is sent changes nothing here."""
+    """The `allowances` of SITES for one function."""
     return _allowances().get((path, function), frozenset())

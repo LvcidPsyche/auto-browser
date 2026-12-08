@@ -1,9 +1,4 @@
-"""The places under app/ that run script in a browser are listed in tests/_page_script_worlds.py with their world.
-
-The first tests hold SITES against the source as it is: a use the table lacks fails, and so does an entry whose use
-is gone, or whose script is another text than the one its pin was taken from. The rest run the reader on small trees
-of their own, one for each form of use it reads, and check what tests/_page_script_recorder.py takes from the table.
-"""
+"""Tests of tests/_page_script_worlds.py: SITES against the source under app/, and the reader on small trees."""
 
 from __future__ import annotations
 
@@ -18,13 +13,12 @@ from app.routes import system
 from tests import _page_script_worlds as worlds
 from tests._page_script_worlds import ANY_SCRIPT, PLAYWRIGHTS_OWN, Site
 
-# What Playwright evaluates on an element, in the page's world: the calls, and the scripts they run. A change to
-# either is a change to SITES and to the number here.
+# The PAGES_WORLD_ELEMENT calls and pinned scripts in SITES, counted.
 PAGES_WORLD_ELEMENT_CALLS = 15
 PAGES_WORLD_ELEMENT_SCRIPTS = 12
 
 
-def test_every_use_under_app_is_listed() -> None:
+def test_the_found_uses_are_listed() -> None:
     uses, _ = worlds.found()
     unlisted, _ = worlds.audit(uses, worlds.SITES)
 
@@ -33,14 +27,14 @@ def test_every_use_under_app_is_listed() -> None:
     )
 
 
-def test_every_entry_is_in_the_source() -> None:
+def test_the_listed_uses_are_found() -> None:
     uses, _ = worlds.found()
     _, stale = worlds.audit(uses, worlds.SITES)
 
     assert not stale, "SITES lists a use the source does not hold as listed:\n  " + "\n  ".join(stale)
 
 
-def test_each_entry_is_one_use_with_a_pin_and_a_reason() -> None:
+def test_the_entries_are_distinct_and_give_a_reason() -> None:
     keys = [(site.path, site.function, site.use, site.script) for site in worlds.SITES]
 
     assert len(set(keys)) == len(keys)
@@ -48,10 +42,7 @@ def test_each_entry_is_one_use_with_a_pin_and_a_reason() -> None:
         assert site.why.strip() and site.count >= 1, site
 
 
-def test_each_pinned_script_is_the_text_its_entry_names() -> None:
-    """A pin is the digest of the text its entry's script names, as its module is imported. A change to that text is
-    a change to its entry's pin; and what a function sends is held against the pin, whatever its name holds as it is
-    sent (tests/_page_script_recorder.py)."""
+def test_the_pins_match_the_digests_of_their_texts() -> None:
     changed = [
         f"app/{site.path} in {site.function}: {site.use}({site.script}): its text digests to {read}, not {site.pin}"
         for site in worlds.SITES
@@ -62,10 +53,7 @@ def test_each_pinned_script_is_the_text_its_entry_names() -> None:
     assert not changed, "the text of a listed script is not the one SITES pins:\n  " + "\n  ".join(changed)
 
 
-def test_each_function_that_puts_a_script_together_is_pinned_by_its_source() -> None:
-    """An ANY_SCRIPT entry's script is put together as its function runs. That function is pinned by its source
-    (`source_digest`), as is each function SOURCES lists beside it: a change to a template there is a change to its
-    pin in SOURCES."""
+def test_the_source_pins_match_the_source_digests() -> None:
     any_script = {(site.path, site.function) for site in worlds.SITES if site.pin == ANY_SCRIPT}
     changed = [
         f"app/{path} in {function}: its source digests to {read}, not {pin}"
@@ -80,8 +68,6 @@ def test_each_function_that_puts_a_script_together_is_pinned_by_its_source() -> 
 
 
 def test_the_element_reads_in_the_pages_world_are_counted() -> None:
-    """The Playwright calls that run a script on an element there, and the scripts they run, each pinned by the
-    digest of its text. Beside them, only the calls for which Playwright evaluates an expression of its own."""
     reads = [site for site in worlds.SITES if site.world == worlds.PAGES_WORLD_ELEMENT]
     calls = sum(site.count for site in reads if site.use.rpartition(".")[2] in worlds.SCRIPT_CALLS)
     pins = {site.pin for site in reads} - {None, PLAYWRIGHTS_OWN}
@@ -90,21 +76,19 @@ def test_the_element_reads_in_the_pages_world_are_counted() -> None:
     assert (calls, len(pins)) == (PAGES_WORLD_ELEMENT_CALLS, PAGES_WORLD_ELEMENT_SCRIPTS)
 
 
-def test_a_function_may_send_outside_the_controllers_world_only_what_the_table_holds_for_it() -> None:
-    """tests/test_page_script_recorder.py judges runs by this. Here: what a parameter handed on comes to."""
+def test_allowed_returns_the_table_pins_of_a_function() -> None:
     expressions = {
         ("Runtime.evaluate", worlds.digest(text)) for text in (prefetch._READY, prefetch._GET, prefetch._SET)
     }
 
-    # A parameter handed on: the scripts its callers name, by the message the function itself sends. The function
-    # that names them sends nothing.
+    # A carrier takes its callers' pins; the callers' function gets none.
     assert worlds.allowed("browser/prefetch.py", "_set_pref.evaluate") == expressions
     assert worlds.allowed("browser/prefetch.py", "_set_pref") == frozenset()
     assert worlds.allowed("routes/system.py", "_render_fixture") == {
         ("setContent", worlds.digest(system._DEEP_HEALTH_HTML))
     }
     assert worlds.allowed("routes/system.py", "run_deep_health_probe") == frozenset()
-    # A script put together as the program runs: any, by its one kind of message.
+    # An ANY_SCRIPT entry's pin.
     assert worlds.allowed("tool_gateway/gateway.py", "McpToolGateway._eval_js") == {("evaluateExpression", ANY_SCRIPT)}
 
 
@@ -119,9 +103,7 @@ class _Markup(HTMLParser):
         self.attributes |= {name for name, _ in attrs}
 
 
-def test_the_deep_health_page_is_markup_that_holds_no_script() -> None:
-    """SITES lists the probe's `set_content` as written to a page of the controller's own: what it writes is this
-    markup, which has no script element, no handler attribute and nothing that loads another document."""
+def test_the_deep_health_markup_parses_to_the_expected_tags_and_attributes() -> None:
     markup = _Markup()
     markup.feed(system._DEEP_HEALTH_HTML)
 
@@ -142,7 +124,7 @@ def _unlisted(tmp_path: Path, source: str, *sites: Site, **more: str) -> list[st
     return worlds.audit(_uses(tmp_path, source, **more)[0], list(sites))[0]
 
 
-# Each form of use the reader reads: the statements of a function `act`, and the use the reader finds in them.
+# Statements of a function `act`, and the use the reader reports for them.
 WRITTEN = {
     "a call": ("await locator.evaluate('() => 1')", "locator.evaluate('() => 1')"),
     "a call that names its script by keyword": (
@@ -256,7 +238,7 @@ def test_a_devtools_reload_that_names_no_script_is_no_use(tmp_path: Path) -> Non
 
 
 def test_a_function_of_a_listed_name_is_read_by_its_uses(tmp_path: Path) -> None:
-    """The function itself is no use: the script call inside it is one, and so is each call of it."""
+    """The definition is no use; the call in it and the call of it are."""
     source = """
     class Reader:
         async def evaluate(self, script):
@@ -273,7 +255,7 @@ def test_a_function_of_a_listed_name_is_read_by_its_uses(tmp_path: Path) -> None
 
 
 def test_a_default_or_a_decorator_is_read_in_the_scope_around_its_function(tmp_path: Path) -> None:
-    """Python evaluates them where the function is defined, and the recorder names their calls so."""
+    """Python evaluates them where the function is defined."""
     source = """
     class Reader:
         @staticmethod
@@ -362,9 +344,6 @@ WHY = "reads the element; runs in the page's world; listed"
 
 
 def test_a_function_that_hands_a_script_on_may_send_what_its_own_callers_name(tmp_path: Path) -> None:
-    """By the entries that hold its callers, found as the reader found them: not by an entry elsewhere whose use
-    ends in its name. One defined inside another is called only there, so a call of its name elsewhere is none of
-    it. And an entry that names a script for it allows nothing in its own function."""
     uses, callers = _uses(tmp_path, SENT_ON)
     sites = [
         Site("added.py", "set_pref.evaluate", '"Runtime.evaluate"', worlds.OWN_PAGE, WHY),
@@ -383,7 +362,6 @@ def test_a_function_that_hands_a_script_on_may_send_what_its_own_callers_name(tm
 
 
 def test_a_function_inside_another_named_in_a_string_there_is_a_use(tmp_path: Path) -> None:
-    """There, where it can be called. A string of its name elsewhere names something else."""
     source = """
     async def set_pref(session):
         async def send_on(expression):
@@ -400,9 +378,7 @@ def test_a_function_inside_another_named_in_a_string_there_is_a_use(tmp_path: Pa
     assert not [use for use in uses if " in elsewhere: " in use]
 
 
-def test_only_an_entry_of_a_class_that_sends_carries_or_lends_a_pin(tmp_path: Path) -> None:
-    """An entry allows its own function a script only in one of the SENDING classes; and an entry that names the
-    script a function hands on lends that function its pin only from one of them."""
+def test_allowances_depend_on_the_class_of_an_entry(tmp_path: Path) -> None:
     source = """
     async def ended(handle, script):
         return await handle.evaluate(script)
@@ -426,9 +402,7 @@ def test_only_an_entry_of_a_class_that_sends_carries_or_lends_a_pin(tmp_path: Pa
         assert worlds.allowances(uses, callers, sites) == (sends if world in worlds.SENDING else {}), world
 
 
-def test_every_use_of_a_function_that_runs_any_script_is_read(tmp_path: Path) -> None:
-    """A function whose entry is ANY_SCRIPT is allowed any script. So each reference to its name is a use, wherever
-    it is."""
+def test_the_reader_reads_references_to_the_functions_it_is_given(tmp_path: Path) -> None:
     source = """
     class Gateway:
         async def _eval_js(self, payload):
@@ -454,8 +428,6 @@ def test_every_use_of_a_function_that_runs_any_script_is_read(tmp_path: Path) ->
 
 
 def test_a_carrier_or_a_call_renamed_as_it_is_imported_or_looked_up_by_its_name_is_a_use(tmp_path: Path) -> None:
-    """What a module calls by a name of its own is not read by the name it was written under: the import that
-    renames it is the use. A carrier looked up by its name is read by the string that names it."""
     source = """
     async def ended(handle, script):
         return await handle.evaluate(script)
@@ -482,8 +454,6 @@ def test_a_carrier_or_a_call_renamed_as_it_is_imported_or_looked_up_by_its_name_
 
 
 def test_a_call_that_is_not_followed_makes_no_carrier(tmp_path: Path) -> None:
-    """`found()` does not follow what SITES places in the controller's world: there the first argument is the page,
-    and the function that passes its page on is no carrier of a script."""
     source = """
     async def read(element_ids, page):
         return await element_ids.evaluate(page, SCRIPT)
@@ -507,7 +477,7 @@ async def read(locator):
 """
 
 
-def test_an_entry_without_a_script_holds_every_other_use_so_spelled_in_its_function(tmp_path: Path) -> None:
+def test_an_entry_without_a_script_holds_the_other_uses_of_its_spelling(tmp_path: Path) -> None:
     first = Site("added.py", "read", "locator.evaluate", worlds.PAGES_WORLD_ELEMENT, WHY, script="FIRST")
     others = Site("added.py", "read", "locator.evaluate", worlds.CONTROLLERS_WORLD, WHY)
     uses, _ = _uses(tmp_path, TWO_SCRIPTS)

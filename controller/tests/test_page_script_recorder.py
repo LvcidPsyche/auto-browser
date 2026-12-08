@@ -1,9 +1,5 @@
-"""tests/_page_script_recorder.py, without a browser: who it says asked, the world it reads from a DevTools message,
-what it judges unlisted, and the report it fails.
-
-tests/test_page_script_worlds_chromium.py holds the same against real Chromium. The report's hook runs in a pytest
-child on a small tree of its own, as in tests/test_real_browser_shards.py.
-"""
+"""Host tests of tests/_page_script_recorder.py. The report hook's tests run pytest in a child process, as
+tests/test_real_browser_shards.py does."""
 
 from __future__ import annotations
 
@@ -60,9 +56,8 @@ def kept(monkeypatch: pytest.MonkeyPatch) -> list[Run]:
         (CDPSession, "send"),
     ],
 )
-def test_each_call_of_the_async_api_notes_its_caller_and_reads_as_a_coroutine_function(api: type, method: str) -> None:
-    """A wrapped method reads as a coroutine function to unittest.mock (which asks asyncio on Python 3.11 and
-    inspect on 3.14, the two CI runs), so a mock made from its class is awaited as before."""
+def test_a_wrapped_api_method_reads_as_a_coroutine_function(api: type, method: str) -> None:
+    """unittest.mock asks asyncio on Python 3.11 and inspect on 3.14."""
     wrapped = getattr(api, method)
 
     # The wrapper itself is a plain function: it notes its caller as it is called, not as it is first awaited.
@@ -71,7 +66,7 @@ def test_each_call_of_the_async_api_notes_its_caller_and_reads_as_a_coroutine_fu
 
 
 def test_the_harness_installs_the_recorder_once() -> None:
-    """As tests/_chromium.py is imported; installing again wraps nothing twice."""
+    """tests/_chromium.py installs it on import; a second install leaves Page.evaluate as it was."""
     wrapped = Page.evaluate
 
     assert recorder.not_installed is None
@@ -94,7 +89,7 @@ def _asks(api: _Api) -> Any:
     return _asked_by(api)
 
 
-async def test_the_caller_is_whoever_made_the_call_in_whichever_task_it_is_awaited() -> None:
+async def test_the_noted_caller_is_kept_across_tasks() -> None:
     api = _Api()
 
     callers = [
@@ -105,7 +100,7 @@ async def test_the_caller_is_whoever_made_the_call_in_whichever_task_it_is_await
     ]
 
     assert [(caller.path, caller.function, caller.in_app) for caller in callers] == [(THIS, "_asks", False)] * 5
-    # And nothing is left set for the code that awaited them.
+    # _CALLER is reset afterwards.
     assert recorder._CALLER.get() is recorder._NOBODY_ASKED
 
 
@@ -127,7 +122,7 @@ class _Answers:
 
 
 async def test_code_under_app_is_named_by_its_module_its_function_and_the_line_of_the_call() -> None:
-    """As the table names it: the reader finds the same call in the same function, on the same line."""
+    """Compares the caller with the reader's use of the same call."""
     page = _Answers()
 
     assert await BrowserBotChallengeService().check(types.SimpleNamespace(page=page)) is None
@@ -137,8 +132,7 @@ async def test_code_under_app_is_named_by_its_module_its_function_and_the_line_o
 
 
 def _compiled(code: types.CodeType) -> set[str]:
-    """The name of every code object inside `code`, but the functions Python 3.14 makes of a module's, a class's and
-    a function's annotations (`__annotate__`), which the source does not hold."""
+    """The `function_of` names of the code objects in `code`, skipping Python 3.14's `__annotate__`."""
     names: set[str] = set()
     for constant in code.co_consts:
         if isinstance(constant, types.CodeType) and constant.co_name != "__annotate__":
@@ -147,9 +141,8 @@ def _compiled(code: types.CodeType) -> set[str]:
     return names
 
 
-def test_every_function_under_app_has_one_name_for_the_recorder_and_the_table() -> None:
-    """The recorder names a function by its code object, the reader by its place in the source: for every class and
-    function of every module under app/ the two are the same name, so a run finds the entries of its function."""
+def test_the_recorder_and_the_reader_give_functions_the_same_names() -> None:
+    """Compares the recorder's names from code objects with the reader's from the source, module by module."""
     for path in sorted(worlds.APP.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         module = worlds._Module(path.name, tree)
@@ -162,9 +155,7 @@ def test_every_function_under_app_has_one_name_for_the_recorder_and_the_table() 
         assert _compiled(compile(tree, str(path), "exec")) - {worlds.MODULE_LEVEL} == read, path
 
 
-async def test_a_devtools_call_is_in_the_controllers_world_only_by_chromiums_own_answer(kept: list[Run]) -> None:
-    """The context a call names counts as the controller's world once Chromium has answered
-    Page.createIsolatedWorld with it, for the controller's world name, on the session the call is sent on."""
+async def test_a_devtools_call_is_placed_in_the_controllers_world_by_chromiums_answer(kept: list[Run]) -> None:
     call = {"functionDeclaration": "() => 1", "executionContextId": 7}
     answer = asyncio.get_running_loop().create_future()
     another = asyncio.get_running_loop().create_future()
@@ -196,13 +187,12 @@ async def test_a_devtools_call_is_in_the_controllers_world_only_by_chromiums_own
     assert [run.message for run in kept[:3]] == ["CDPSession.send Runtime.callFunctionOn"] * 2 + [
         "CDPSession.send Runtime.evaluate"
     ]
-    # Each is put down to this test: nothing else is on the stack.
+    # The caller is this test file.
     assert {(run.caller.path, run.caller.in_app) for run in kept} == {(THIS, False)}
 
 
-async def test_every_world_chromium_answered_with_on_a_session_is_the_controllers(kept: list[Run]) -> None:
-    """Two reads of one frame overlap: each asks for the world, and the first calls with its own answer after the
-    second's has come."""
+async def test_two_worlds_chromium_answered_with_on_one_session_are_the_controllers(kept: list[Run]) -> None:
+    """Two overlapping reads of one frame."""
     call = {"functionDeclaration": "() => 1"}
     first = asyncio.get_running_loop().create_future()
     second = asyncio.get_running_loop().create_future()
@@ -219,10 +209,6 @@ async def test_every_world_chromium_answered_with_on_a_session_is_the_controller
 
 
 async def test_a_context_is_read_from_the_parameter_its_own_method_takes(kept: list[Run]) -> None:
-    """Runtime.evaluate names its context by contextId; Runtime.callFunctionOn, Runtime.compileScript and
-    Runtime.runScript by executionContextId. A context under another method's parameter is not where the call runs
-    (tests/test_page_script_worlds_chromium.py holds that against Chromium), and a method with no entry counts as
-    the page's world whatever it names."""
     answer = asyncio.get_running_loop().create_future()
     recorder.note_devtools("session", "Page.createIsolatedWorld", {"frameId": "F", "worldName": WORLD_NAME}, answer)
     answer.set_result({"result": {"executionContextId": 7}})
@@ -239,8 +225,6 @@ async def test_a_context_is_read_from_the_parameter_its_own_method_takes(kept: l
 
 
 async def test_a_world_chromium_reports_ended_is_no_longer_the_controllers(kept: list[Run]) -> None:
-    """A context Chromium reports destroyed, or every context of a session it reports cleared: a later call that
-    names it on that session counts as the page's world."""
     for context in (7, 8, 9):
         answer = asyncio.get_running_loop().create_future()
         recorder.note_devtools("session", "Page.createIsolatedWorld", {"worldName": WORLD_NAME}, answer)
@@ -286,7 +270,7 @@ def _run(
     "run",
     [
         pytest.param(_run(CHECK, CHALLENGE_PROBE_SCRIPT), id="the script the table holds for the function"),
-        pytest.param(_run(CLICK, world=CONTROLLERS_WORLD), id="any script in the controller's world"),
+        pytest.param(_run(CLICK, world=CONTROLLERS_WORLD), id="a script in the controller's world"),
         pytest.param(_run(Caller("tool_gateway/gateway.py", "McpToolGateway._eval_js", 1, True)), id="a caller's own"),
         pytest.param(_run(Caller(THIS, "test_of_its_own", 1, False)), id="a test's own"),
     ],
@@ -328,9 +312,7 @@ def test_a_run_the_table_does_not_hold_is_unlisted_once(kept: list[Run], run: Ru
     assert recorder.take_unlisted() == [line] and kept == [] and recorder.unlisted() == []
 
 
-def test_a_page_of_the_controllers_own_is_sent_only_the_texts_the_table_pins(kept: list[Run]) -> None:
-    """The settings tab is sent three expressions, by a DevTools Runtime.evaluate; the deep-health probe's page is
-    written one markup. Nothing else goes to either."""
+def test_runs_to_the_controllers_own_pages_are_judged_by_the_table_pins(kept: list[Run]) -> None:
     sent = "CDPSession.send Runtime.evaluate"
     probe = Caller("routes/system.py", "_render_fixture", 1, True)
     kept.extend(_run(SETTINGS_TAB, text, message=sent) for text in (prefetch._READY, prefetch._GET, prefetch._SET))
@@ -346,7 +328,6 @@ def test_a_page_of_the_controllers_own_is_sent_only_the_texts_the_table_pins(kep
 
 
 def test_a_listed_script_sent_by_another_kind_of_message_is_unlisted(kept: list[Run]) -> None:
-    """The table holds the challenge probe as a script the function evaluates: not as an init script."""
     kept.append(_run(CHECK, CHALLENGE_PROBE_SCRIPT, message="Frame.evaluateExpression"))
     assert recorder.take_unlisted() == []
 
@@ -363,7 +344,7 @@ def _the_app_sends(method: str, params: dict[str, Any]) -> None:
         recorder._CALLER.reset(token)
 
 
-def test_a_devtools_method_that_can_carry_script_or_markup_is_recorded(kept: list[Run]) -> None:
+def test_a_devtools_script_method_is_recorded_by_its_parameter(kept: list[Run]) -> None:
     _the_app_sends("Page.reload", {"ignoreCache": True})
     assert kept == []
 
@@ -398,11 +379,7 @@ def test_a_devtools_method_that_can_carry_script_or_markup_is_recorded(kept: lis
         "java\tscript:void 0",
     ],
 )
-def test_an_address_that_holds_a_document_or_a_script_is_a_run_by_each_message_that_carries_one(
-    kept: list[Run], address: str
-) -> None:
-    """A DevTools Page.navigate or Target.createTarget, and Playwright's goto, are read alike: an address of a page
-    is no run, and one that holds a document or a script of its own is one, judged as any other."""
+def test_a_matching_address_is_recorded_as_a_run(kept: list[Run], address: str) -> None:
     frame = types.SimpleNamespace(_type="Frame", _guid="frame")
     token = recorder._CALLER.set(CLICK)
     try:
@@ -422,8 +399,6 @@ def test_an_address_that_holds_a_document_or_a_script_is_a_run_by_each_message_t
 
 
 def test_a_devtools_method_the_recorder_has_no_reading_of_is_reported_when_app_code_sends_it(kept: list[Run]) -> None:
-    """The recorder reads the methods it knows carry script, and knows by name the others app/ sends. Any other
-    method from a module under app/ is reported, so that it is read before it is relied on."""
     _the_app_sends("DOM.getDocument", {})
     assert recorder.take_unlisted() == []
 
@@ -446,16 +421,13 @@ async def test_the_coroutine_of_a_wrapped_call_keeps_the_calls_own_name() -> Non
 
 
 def test_a_frame_of_generated_code_is_placed_nowhere(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Its file name is no path: `<string>`, `<frozen ...>`. Read from the tests' own folder, it must not be taken
-    for a file there."""
+    """From the tests' folder, where a relative file name would resolve."""
     monkeypatch.chdir(Path(__file__).parent)
 
     assert recorder._place("<generated by a test>") is None
 
 
-def test_a_recorder_that_cannot_be_installed_says_why_and_stops_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A Playwright without what the recorder wraps: the reason is kept for the real-browser tests to fail
-    by, and nothing is raised as the harness is imported."""
+def test_an_install_that_fails_keeps_its_reason(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(recorder, "not_installed", None, raising=False)
     monkeypatch.delattr(Connection, "send_message_to_server")
 
@@ -465,7 +437,6 @@ def test_a_recorder_that_cannot_be_installed_says_why_and_stops_nothing(monkeypa
 
 
 def test_a_recorder_that_fails_partway_leaves_playwright_as_it_found_it(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each method it wrapped before the failure is put back, so that a later install wraps each once."""
     generated = [api for api in vars(_generated).values() if isinstance(api, type) and issubclass(api, AsyncBase)]
     before = {api: dict(vars(api)) for api in generated}
     connection = dict(vars(Connection))
@@ -485,9 +456,7 @@ def test_a_recorder_that_fails_partway_leaves_playwright_as_it_found_it(monkeypa
     assert Connection.send_message_to_server is connection["send_message_to_server"].__wrapped__
 
 
-async def test_a_message_the_recorder_cannot_read_is_reported_and_sent_all_the_same(kept: list[Run]) -> None:
-    """The recorder's own failure reaches the test and not the code that sent the message: an owner without the
-    attribute the recorder reads its kind from, and an answer of a shape it does not know."""
+async def test_a_recorder_error_on_a_message_is_reported_and_the_reply_returned(kept: list[Run]) -> None:
     send = recorder.reading_what_it_sends(lambda connection, owner, method, params, options: f"sent {method}")
     answer = asyncio.get_running_loop().create_future()
 
@@ -501,8 +470,7 @@ async def test_a_message_the_recorder_cannot_read_is_reported_and_sent_all_the_s
     assert answered.startswith("the recorder could not read the answer to Page.createIsolatedWorld: AttributeError(")
 
 
-def test_each_message_the_recorder_reads_is_one_of_playwrights_own() -> None:
-    """By Playwright's own account of its protocol: each message is there, with the parameter the recorder reads."""
+def test_the_recorders_messages_are_in_playwrights_protocol() -> None:
     for message, parameter in recorder.SCRIPT_MESSAGES.items():
         takes = [commands[message] for commands in COMMANDS.values() if message in commands]
         assert takes and all(parameter is None or parameter in parameters for parameters in takes), message
@@ -512,8 +480,7 @@ def test_each_message_the_recorder_reads_is_one_of_playwrights_own() -> None:
 
 
 def test_the_reader_and_the_recorder_know_the_same_carriers() -> None:
-    """A call the reader lists sends by a message the recorder reads, and the other way round; a DevTools method
-    the recorder reads is one the reader finds in a string, by its name or by its parameter."""
+    """Compares the reader's tables with the recorder's."""
     assert {kind for kinds in worlds.LISTED.values() for kind in kinds} == {
         *recorder.SCRIPT_MESSAGES,
         *recorder.SCRIPT_OPTIONS,
@@ -524,7 +491,7 @@ def test_the_reader_and_the_recorder_know_the_same_carriers() -> None:
     assert not recorder.OTHER_DEVTOOLS_METHODS & worlds.DEVTOOLS_SCRIPTS.keys()
 
 
-# What app/ names in the shape of a DevTools method and never sends: the events it listens for, and a file's name.
+# Strings under app/ in a DevTools method's shape that are events, and one that is a file name.
 DEVTOOLS_EVENTS = {
     "Fetch.requestPaused",
     "Target.receivedMessageFromTarget",
@@ -535,10 +502,8 @@ DEVTOOLS_EVENTS = {
 NOT_DEVTOOLS = {"SKILL.md"}
 
 
-def test_every_devtools_method_app_names_is_one_the_recorder_has_a_reading_of() -> None:
-    """The recorder reports a DevTools method it has no reading of when app code sends it under a real browser.
-    Here, without one: every string under app/ in the shape of a method is a script carrier, a method listed as
-    carrying none, or an event; and the list of those that carry none holds nothing app/ does not name."""
+def test_the_devtools_methods_app_names_match_the_recorders_tables() -> None:
+    """Compares the method-shaped strings under app/ with the reader's and the recorder's tables."""
     shape = re.compile(r"[A-Z][A-Za-z]+\.[a-z][A-Za-z]+")
     named = {text for text in worlds.strings() if shape.fullmatch(text)} - NOT_DEVTOOLS
 
@@ -609,14 +574,12 @@ def test_runs_a_listed_one():
 
 
 def _counted(output: str) -> dict[str, int]:
-    """pytest's last line, count by count: whatever else it counts (warnings) stands between them."""
+    """pytest's summary line, as counts by name."""
     [summary] = re.findall(r"^=+ (.+) in [0-9.]+s", output, re.MULTILINE)
     return {name: int(count) for count, name in re.findall(r"(\d+) (\w+)", summary)}
 
 
 def test_a_test_in_which_app_code_ran_an_unlisted_script_fails_in_the_phase_it_ran_in(tmp_path: Path) -> None:
-    """In setup or teardown it is an error, in the test a failure, an expected failure included. A test that fails
-    by itself keeps its failure, with the scripts listed beside it. The next test starts with nothing recorded."""
     (tmp_path / "test_runs.py").write_text(RUNS, encoding="utf-8")
 
     result = _child(
@@ -666,7 +629,6 @@ def test_drives_none():
 
 
 def test_a_real_browser_test_fails_where_the_recorder_is_not_installed(tmp_path: Path) -> None:
-    """Its scripts were not recorded, so it cannot pass; a test that drives no browser runs as before."""
     (tmp_path / "test_runs.py").write_text(NOT_INSTALLED, encoding="utf-8")
 
     result = _child(

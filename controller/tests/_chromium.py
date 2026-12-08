@@ -44,8 +44,6 @@ CHROMIUM_ENTRIES = tuple(_BINARIES)
 # The skip reason of `requires_chromium`, by which tests/_real_browser_shards.py tells a real-browser test.
 REQUIRES_CHROMIUM_REASON = "no local Chromium binary"
 
-# Every real-browser test imports this module: from here on, each script the controller's code sends to a browser is
-# recorded with the code that asked for it (tests/_page_script_recorder.py).
 _page_script_recorder.install()
 
 

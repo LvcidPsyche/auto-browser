@@ -1,7 +1,4 @@
-"""DevTools sessions of a test's own on a browser's page targets: the scripts Chromium tells them it compiled,
-and the handler attributes, script elements, `srcdoc` and script addresses each document holds.
-tests/test_page_script_worlds_chromium.py holds the recorder's readings, and what the controller's actions run,
-against them."""
+"""DevTools sessions of a test's own that read Chromium's `Debugger.scriptParsed` events and `DOM.getDocument`."""
 
 from __future__ import annotations
 
@@ -19,8 +16,7 @@ from typing import Any
 import playwright
 from playwright.async_api import Error as PlaywrightError
 
-# What the renderer reads of a document: a handler attribute, a script element (with its text), `srcdoc`, and an
-# address that is a script or a document of its own in one of these attributes.
+# Attributes whose value `_runnable_attributes` matches against `_RUNNABLE_ADDRESS`.
 _ADDRESSED = frozenset({"href", "src", "action", "formaction", "data", "xlink:href"})
 _RUNNABLE_ADDRESS = re.compile(r"(?:javascript|data):", re.IGNORECASE)
 _URL_SPACE = "".join(map(chr, range(0x21)))  # what a URL parser strips before the scheme
@@ -38,7 +34,7 @@ def _runnable_attributes(attributes: Iterable[tuple[str, str]]) -> Iterator[tupl
 
 
 class _Served(HTMLParser):
-    """What a page's own markup holds that can run, read as `_runnable` reads a document's DOM."""
+    """The HTML parser `served` runs over each markup text."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -70,8 +66,8 @@ def served(*markup: str) -> set[tuple[str, str]]:
 
 
 def _runnable(node: dict[str, Any], url: str = "") -> Iterator[tuple[str, str, str]]:
-    """Each thing a node of DOM.getDocument holds that can run, as (its document's address, name, value), through
-    child documents, shadow roots and template contents."""
+    """Walks a DOM.getDocument node, yielding (document address, name, value) for `_runnable_attributes` and script
+    texts."""
     url = node.get("documentURL") or url
     attributes = node.get("attributes", [])
     for name, value in _runnable_attributes(zip(attributes[::2], attributes[1::2])):
@@ -84,10 +80,10 @@ def _runnable(node: dict[str, Any], url: str = "") -> Iterator[tuple[str, str, s
             yield from _runnable(child, url)
 
 
-# What the renderer says of a script: the context it was compiled in.
+# The label of a script compiled in a default context.
 DEFAULT_CONTEXT = "the frame's default context"
 MARK = re.compile(r"world-check: ([\w. ]+)")
-# The targets whose markup is read; any other target the sessions attach to (a worker) is read for its scripts.
+# Target types whose markup `read` reads.
 _DOCUMENTS = ("page", "iframe")
 _ANSWER_SECONDS = 10
 # How Chromium answers a call to a target, a session or a script that has gone.
@@ -99,19 +95,13 @@ class _Unanswered(Exception):
 
 
 class Renderer:
-    """DevTools sessions of the test's own, on page targets and on the frames and workers they start, that send
-    nothing but their setup and their reads.
-
-    A session on the browser discovers each target as Chromium makes it, and attaches to each page target it is told
-    of or lists: a tab, a popup, one made by Target.createTarget. Each such session asks to be attached to the frames
-    and workers its target starts, which wait until it has set them up. Each session is told of the scripts compiled
-    there and reads each source as it is announced; `read` reads each document's markup through the DOM domain, which
-    no script answers for. A session is reached by Target.sendMessageToTarget, through the sessions above it."""
+    """DevTools sessions of the test's own on page targets and the targets they auto-attach. `listen` starts target
+    discovery; `read` collects the compiled scripts and the markup."""
 
     def __init__(self, browser: Any) -> None:
         self.browser = browser
         self._ids = itertools.count(1)
-        # Each call's id: the future of its answer, whether it is the id of a message sending it on, and its session.
+        # Call id: (answer future, whether it is a wrapping message's id, session).
         self._answers: dict[int, tuple[asyncio.Future[dict[str, Any]], bool, str]] = {}
         self._parent: dict[str, str | None] = {}
         self._type: dict[str, str] = {}
@@ -125,9 +115,8 @@ class Renderer:
         self._in_default: list[str] = []
         self._addresses: list[str] = []
         self.closed = False
-        # Marked scripts by the contexts they were compiled in; what each document holds that can run, by its
-        # document's address, with the step after which it was first read; each target address that is a script or
-        # a document of its own, with that step.
+        # What `read` collects: marked scripts by context; markup as (address, name, value) with the step that first
+        # read it; target addresses matching `_RUNNABLE_ADDRESS`, with that step.
         self.compiled: dict[str, set[str]] = {}
         self.markup: dict[tuple[str, str, str], str] = {}
         self.addresses: dict[str, str] = {}
@@ -167,8 +156,8 @@ class Renderer:
         await self._set_up(attached["sessionId"], waiting=False)
 
     async def _set_up(self, session: str, *, waiting: bool) -> None:
-        """Be told of its contexts and scripts, and of the frames and workers it starts; then let a target that waits
-        for this session run. Each call is sent before any answer is awaited: a waiting target answers once it runs."""
+        """Enables Runtime and Debugger on `session`, auto-attach for documents, and resumes a waiting target. The calls
+        are sent before their answers are awaited, as a waiting target answers once resumed."""
         calls: list[tuple[str, dict[str, Any]]] = [
             ("Runtime.enable", {}),
             ("Debugger.enable", {}),
@@ -189,7 +178,8 @@ class Renderer:
                 raise
 
     async def _post(self, session: str, method: str, params: dict[str, Any]) -> asyncio.Future[dict[str, Any]]:
-        """Send one call on `session`, through each session above it, and return the future of its answer."""
+        """Send a call on `session`, wrapped in Target.sendMessageToTarget per parent session, and return its answer's
+        future."""
         number = next(self._ids)
         answer: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         self._answers[number] = (answer, False, session)
@@ -247,8 +237,7 @@ class Renderer:
         elif method == "Runtime.executionContextCreated":
             self._contexts[(session, params["context"]["id"])] = params["context"]
         elif method == "Debugger.scriptParsed":
-            # Named as the event arrives: the context it speaks of was announced before it. A script whose context
-            # is known neither by the event nor by that announcement counts as compiled in a default one.
+            # Placed by the event's aux data, or by its context's announcement; without either, as a default context.
             context = self._contexts.get((session, params["executionContextId"]), {})
             aux = params.get("executionContextAuxData") or context.get("auxData")
             where = (
@@ -272,8 +261,7 @@ class Renderer:
         return False
 
     async def _source(self, session: str, script: str) -> str | None:
-        """A script's source, read as soon as it is announced, while its document stands; None where it went all
-        the same."""
+        """A script's source by Debugger.getScriptSource; None where its session or the script is gone."""
         try:
             return (await self.send(session, "Debugger.getScriptSource", {"scriptId": script}))["scriptSource"]
         except _Unanswered as error:
@@ -291,10 +279,8 @@ class Renderer:
         return list(_runnable(root))
 
     async def read(self, step: str) -> None:
-        """Take in what each session was told up to the end of `step`, and read the handler attributes, script
-        elements, `srcdoc` and script addresses each document holds. A session answers its read of its document
-        after every event it was sent before it; a target, a frame or a script announced meanwhile is taken in,
-        and the documents read again, until a round brings none."""
+        """Lists the targets and reads the documents' markup, repeating while a round starts tasks. Records new markup
+        and addresses under `step`, and the scripts announced since the last read."""
         while True:
             started = len(self._tasks)
             for info in (await self.browser.send("Target.getTargets"))["targetInfos"]:
@@ -320,8 +306,8 @@ class Renderer:
         self._taken = len(self._scripts)
 
     def in_default(self) -> tuple[list[str], list[str]]:
-        """The source of each script compiled in a default context; and Chromium's hash (the SHA-256 of its UTF-8
-        text) of each whose source went before it was read, where no other document's read gave that text."""
+        """The sources of the scripts compiled in a default context, and Chromium's hashes (SHA-256 of the UTF-8 text)
+        of those with no source read."""
         return (
             [self._sources[hashed] for hashed in self._in_default if hashed in self._sources],
             [hashed for hashed in self._in_default if hashed not in self._sources],
@@ -338,8 +324,7 @@ class Renderer:
 
 @contextlib.asynccontextmanager
 async def listening(browser: Any) -> AsyncIterator[Renderer]:
-    """A renderer on `browser`, from before the test's first page; inside the test's contexts, so that it is
-    closed before they are."""
+    """A listening renderer on a new browser CDP session, marked closed and detached on exit."""
     session = await browser.new_browser_cdp_session()
     renderer = Renderer(session)
     try:
@@ -365,7 +350,7 @@ _JS_ESCAPED = {
     "\r\n": "",
     "\r": "",
 }
-# The wrapper the driver builds each bundle in: `(() => { const module = {}; <module> return new
+# The driver's wrapper around a bundle: `(() => { const module = {}; <module> return new
 # (module.exports.<Script>())(globalThis, <options>); })();`.
 _BUNDLE_START = ["(()", "=>", "{", "const", "module", "=", "{};"]
 _BUNDLE_END = re.compile(r"\s*return new \(module\.exports\.(\w+)\(\)\)\(globalThis, (.*)\);\s*\}\)\(\);\s*", re.DOTALL)
@@ -380,8 +365,8 @@ def _js_unescaped(match: re.Match[str]) -> str:
 
 @cache
 def _playwrights_modules() -> dict[str, str]:
-    """The module text of Playwright's injected script and of its utility script, as the installed driver's
-    coreBundle.js holds each (packages/playwright-core/src/generated/*.ts, a JavaScript string)."""
+    """The module texts of Playwright's injected and utility scripts, unescaped from the installed driver's
+    coreBundle.js."""
     bundle = (Path(playwright.__file__).parent / "driver/package/lib/coreBundle.js").read_text(encoding="utf-8")
     modules = {}
     for script, generated in (("InjectedScript", "injectedScriptSource"), ("UtilityScript", "utilityScriptSource")):
@@ -394,8 +379,8 @@ def _playwrights_modules() -> dict[str, str]:
 
 
 def playwrights_bundle(source: str) -> bool:
-    """One of Playwright's two bundles as its driver builds it: the module text exactly, in the driver's wrapper,
-    with options that register no selector engine."""
+    """Whether `source` is a `_playwrights_modules` text in the driver's wrapper, by `_BUNDLE_START`, `_BUNDLE_END`
+    and the options the function checks."""
     for script, module in _playwrights_modules().items():
         before, found, after = source.partition(module)
         end = _BUNDLE_END.fullmatch(after)

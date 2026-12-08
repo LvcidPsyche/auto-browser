@@ -1,12 +1,5 @@
-"""Against real Chromium: tests/_page_script_recorder.py names who asked for each script and the world it ran in,
-and the controller's actions run nothing outside its own world that tests/_page_script_worlds.py does not list.
-
-The recorder tells a script's world from the message that carried it. These tests hold that reading against the
-renderer's own account, read by DevTools sessions of the test's own that send a page nothing but their setup and their
-reads: for each script they are told was compiled, the execution context it was compiled in
-(`Debugger.scriptParsed`), and the markup of each document (the DOM domain). Same harness as test_element_ids.py:
-pages served locally, the real BrowserManager.
-"""
+"""Real-Chromium tests of tests/_page_script_recorder.py and tests/_page_script_renderer.py, on the harness of
+test_element_ids.py."""
 
 from __future__ import annotations
 
@@ -53,7 +46,7 @@ PAGE = """<title>start</title>
 RESULTS = "<title>results</title><a href='/'>home</a>"
 
 SERVED = served(PAGE, RESULTS)
-# The page's own scripts: its script element, and the handlers its elements are written with.
+# The served script texts and handler values.
 PAGES_OWN = {value for name, value in SERVED if name == "script" or name.startswith("on")}
 
 
@@ -65,7 +58,7 @@ def _marked(name: str) -> str:
     return f"'world-check: {name}'"
 
 
-# Each marked script: where the renderer compiled it, and the world the recorder put it in.
+# Marked script name: (the renderer's context, the recorder's world).
 PLAYWRIGHT_EVALUATES = {
     "page.evaluate",
     "locator.evaluate",
@@ -81,17 +74,15 @@ PLAYWRIGHT_EVALUATES = {
 }
 AGREED = {
     **{name: (DEFAULT_CONTEXT, PAGES_WORLD) for name in PLAYWRIGHT_EVALUATES},
-    # The controller's own way: its world's call.
     "element_ids.evaluate": (THE_WORLD, CONTROLLERS_WORLD),
-    # DevTools calls: with no context, and with the one Chromium answered for the world's name.
     "Runtime.evaluate": (DEFAULT_CONTEXT, PAGES_WORLD),
     "callFunctionOn in the world": (THE_WORLD, CONTROLLERS_WORLD),
     "evaluate in the world": (THE_WORLD, CONTROLLERS_WORLD),
-    # Each method names its context by a parameter of its own: Chromium passes over another method's.
+    # A context named by another method's parameter.
     "evaluate naming executionContextId": (DEFAULT_CONTEXT, PAGES_WORLD),
     "callFunctionOn in the default context": (DEFAULT_CONTEXT, PAGES_WORLD),
 }
-# Calls the recorder has no answer of Chromium's for: it counts each as the page's world, wherever it ran.
+# Calls whose context the recorder has no Chromium answer for.
 NOT_VOUCHED_FOR = {
     "evaluate by a unique id": (THE_WORLD, PAGES_WORLD),
     "callFunctionOn on another session": (THE_WORLD, PAGES_WORLD),
@@ -99,11 +90,8 @@ NOT_VOUCHED_FOR = {
 }
 
 
-async def test_the_recorder_and_the_renderer_agree_on_the_world_of_each_script(tmp_path: Path) -> None:
-    """Each way of running a script is used once with a script that holds a mark of its own. Where the renderer
-    compiled it and the world the recorder gave it are compared: the recorder puts in the controller's world only
-    what the renderer compiled in the isolated context of that name, and everything the renderer compiled in a
-    frame's default context is, to the recorder, in the page's world."""
+async def test_the_recorder_and_the_renderer_agree_on_marked_scripts(tmp_path: Path) -> None:
+    """Runs marked scripts and compares the renderer's contexts with the recorder's worlds."""
     async with browser_env(tmp_path, {"/": PAGE}) as env, listening(_SHARED["browser"]) as renderer:
         session_id = await env.create("/")
         page = env.page(session_id)
@@ -123,7 +111,7 @@ async def test_the_recorder_and_the_renderer_agree_on_the_world_of_each_script(t
         await page.wait_for_function(f"() => {_marked('wait_for_function')}")
         await page.add_script_tag(content=f"window.added = {_marked('add_script_tag')}")
 
-        # The controller's own code: a script through its world.
+        # Through the controller's world.
         in_the_world = f"(arg, elementIds) => {_marked('element_ids.evaluate')}"
         assert await env.manager.element_ids.evaluate(page, in_the_world) == "world-check: element_ids.evaluate"
 
@@ -176,7 +164,7 @@ async def test_the_recorder_and_the_renderer_agree_on_the_world_of_each_script(t
         )
         await renderer.read("the calls")
 
-        # A script for every new document, and markup that holds one: each runs as its document loads.
+        # An init script, then markup with a script element.
         await page.add_init_script(f"window.prepared = {_marked('add_init_script')}")
         await page.reload()
         await renderer.read("the reload")
@@ -190,7 +178,7 @@ async def test_the_recorder_and_the_renderer_agree_on_the_world_of_each_script(t
     expected = {**AGREED, **NOT_VOUCHED_FOR}
     assert renderer.compiled == {name: {where} for name, (where, _) in expected.items()}
     assert recorded == {name: {world} for name, (_, world) in expected.items()}
-    # The two readings side by side, whatever the tables above say.
+    # The two readings compared directly.
     for name, worlds in recorded.items():
         if worlds == {CONTROLLERS_WORLD}:
             assert renderer.compiled[name] == {THE_WORLD}, name
@@ -199,7 +187,7 @@ async def test_the_recorder_and_the_renderer_agree_on_the_world_of_each_script(t
 
 
 FRAME = '<title>frame</title><button onclick="void 4">In a frame</button>'
-# Each step of the test below: what it writes from the controller's world, into a new element of the page.
+# Step name: the script it runs from the controller's world on a new element of the page.
 WRITES = {
     "a handler": "el.innerHTML = '<button oncontextmenu=\"void 0\">menu</button>'",
     "an address": "el.innerHTML = '<a href=\" javascript:void 0\">go</a>'",
@@ -225,12 +213,8 @@ TARGET_LISTED_SECONDS = 10.0
 LISTED_POLL_SECONDS = 0.05
 
 
-async def test_the_renderer_reads_what_a_step_wrote_in_each_kind_of_document(tmp_path: Path) -> None:
-    """Steps of the test's own write, from the controller's world, each thing a document can hold that can run: in
-    the page, in a closed shadow root, in a frame of the same site and in one of another site, in a popup, and in a
-    tab opened at a data: address. The renderer reads each after the step that wrote it, with the address of its
-    document; and it names the step after which a target was opened at a data: address, by Playwright or by
-    Target.createTarget."""
+async def test_the_renderer_reads_what_the_steps_wrote(tmp_path: Path) -> None:
+    """Writes markup in steps and compares the renderer's markup and target addresses, by step."""
     async with browser_env(tmp_path, {"/": RESULTS, "/frame": FRAME}) as env, listening(_SHARED["browser"]) as renderer:
         other_site = env.origin.replace("127.0.0.1", "localhost")
         env.manager.settings.allowed_hosts = "127.0.0.1,localhost"
@@ -277,7 +261,7 @@ async def test_the_renderer_reads_what_a_step_wrote_in_each_kind_of_document(tmp
 
 
 async def _listed_at(browser: Any, target: str, url: str) -> None:
-    """Wait until Chromium lists `target` at `url`."""
+    """Polls Target.getTargets for `target` at `url`, to a deadline."""
     deadline = asyncio.get_running_loop().time() + TARGET_LISTED_SECONDS
     while not any(
         info["targetId"] == target and info["url"] == url
@@ -293,9 +277,8 @@ def _parsed(script: str, context: int, aux: dict[str, Any] | None = None) -> dic
 
 
 class _OnePage:
-    """A browser session of one page, which answers each call sent on to it at once. As DevTools is enabled it
-    announces a default context, an isolated one, and four scripts; one of them, as its source is read, announces a
-    fifth. The source of one is gone."""
+    """A fake browser session of one page that answers the calls sent on to it at once, and announces contexts and
+    scripts as DevTools is enabled."""
 
     SOURCES = {"1": "first", "2": "second", "3": "third", "4": "fourth"}
 
@@ -345,9 +328,6 @@ class _OnePage:
 
 
 async def test_a_script_announced_while_the_renderer_reads_is_read_and_placed_by_its_context() -> None:
-    """A script announced as another's source is read is taken in by the same read. A script whose event names no
-    context's aux data is placed by the context announced for it, and counts as compiled in a default context where
-    none was. A source gone before it was read is told apart, by Chromium's hash of it."""
     renderer = Renderer(_OnePage())
     await renderer.listen()
 
@@ -356,14 +336,12 @@ async def test_a_script_announced_while_the_renderer_reads_is_read_and_placed_by
     assert renderer.in_default() == (["first", "fourth", "second"], ["hash of 5"])
 
 
-# What Playwright compiles in a default context to evaluate there what it was sent, and for any element it keeps a
-# handle of: the function it calls a script through, a handle's preview, and its two bundles (`playwrights_bundle`).
+# Texts of Playwright's own compiled in a default context; its bundles are matched by `playwrights_bundle`.
 PLAYWRIGHT_EVALUATING = {
     "((utilityScript, ...args) => utilityScript.evaluate(...args))",
     '(injected, e) => "JSHandle@" + injected.previewNode(e)',
 }
-# And only for a run of its kind, which SITES lists: for a trace with snapshots, the function that takes them,
-# installed in each document, and each call of it; on an element's handle, what finds the handle's frame.
+# Scripts of Playwright's own, accounted for where a run of their PLAYWRIGHTS_OWN kind was recorded.
 PLAYWRIGHT_SNAPSHOTS = re.compile(
     r"\(\(\) => \{\s*\(function frameSnapshotStreamer\(.*"
     r'|window\["__playwright_snapshot_streamer_[0-9a-f]+"\]\.captureSnapshot\(.*\)',
@@ -374,7 +352,7 @@ PLAYWRIGHT_FINDING_A_FRAME = re.compile(
 )
 PLAYWRIGHTS_OWN = {"tracingStart": PLAYWRIGHT_SNAPSHOTS, "ownerFrame": PLAYWRIGHT_FINDING_A_FRAME}
 PRESETS = ("text", "fast", "normal", "rich")
-# The actions a decision names that execute_decision runs on a page: all but the two that hand the session back.
+# ActionName values less the two that hand the session back.
 PAGE_ACTIONS = set(get_args(ActionName)) - {"request_human_takeover", "done"}
 
 
@@ -383,19 +361,9 @@ def _shown(text: str) -> str:
 
 
 @pytest.mark.parametrize("tracing", [False, True], ids=["as a session is set up", "with ENABLE_TRACING on"])
-async def test_every_script_an_action_compiles_in_a_pages_default_context_is_accounted_for(
-    tmp_path: Path, tracing: bool
-) -> None:
-    """Each action of PAGE_ACTIONS is driven, by selector and by element_id where it takes either, beside observe, a
-    screenshot, a drag and find_elements. Each script the renderer is told was compiled in a frame's default
-    context is then one of: the served page's own; the text of a run
-    the recorder kept; what Playwright compiles to evaluate such a run, and for any element it keeps a handle of; and
-    what Playwright compiles of its own for a run of a kind the recorder kept and SITES lists (a trace started with
-    snapshots, a file handed to an element's handle). After each step, each handler attribute, script element,
-    `srcdoc` and script address the open documents hold is the served pages' own, and no target was opened at a
-    data: or javascript: address. Anything else is named,
-    with the step after which it was read. The recorder reads the messages Playwright's client sends, and
-    tests/_page_script_worlds.py the source: this reads neither, only what the browser ran and holds."""
+async def test_the_renderer_readings_after_the_actions_are_accounted_for(tmp_path: Path, tracing: bool) -> None:
+    """Drives the steps below, then compares the renderer's default-context scripts, markup and target addresses
+    with the served pages, the recorder's runs and Playwright's own texts."""
     async with (
         browser_env(tmp_path, {"/": PAGE, "/results": RESULTS}) as env,
         listening(_SHARED["browser"]) as renderer,
@@ -483,8 +451,7 @@ async def test_every_script_an_action_compiles_in_a_pages_default_context_is_acc
         "Chromium compiled in a frame's default context, or a document holds, what the served pages and the "
         "recorder's runs do not account for:\n  " + "\n  ".join(dict.fromkeys(problems))
     )
-    # What was looked at: the page's own scripts and markup, the script of a run the controller's code asked for,
-    # the snapshots only of a trace, and the focus script of the field under a cover.
+    # Checks on the readings themselves.
     assert PAGES_OWN <= set(compiled) and CHALLENGE_PROBE_SCRIPT in compiled
     assert SERVED <= {(name, value) for _, name, value in renderer.markup}
     assert ("tracingStart" in kinds, bool(snapshots)) == (tracing, tracing) and "ownerFrame" in kinds
@@ -501,12 +468,10 @@ def _asks(page: Any, script: str) -> Any:
     return page.evaluate(script)
 
 
-async def test_a_script_is_put_down_to_the_code_that_asked_whichever_task_sends_it(
+async def test_a_script_is_put_down_to_the_code_that_made_the_call_across_tasks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A call made in one place and awaited in a task of its own is sent from a stack that holds no code of app/ or
-    tests/ at all: the recorder names the function that made the call all the same. So for the controller's own: the
-    challenge probe makes its call, and a bounded wait awaits it."""
+    """Compares the recorded caller with the stack at record time, for calls awaited in other tasks."""
     on_the_stack: dict[str, recorder.Caller | None] = {}
     record = recorder.record
 
@@ -545,8 +510,6 @@ async def test_a_script_is_put_down_to_the_code_that_asked_whichever_task_sends_
 async def test_a_script_the_table_does_not_pin_for_its_function_is_recorded_as_unlisted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The challenge probe evaluates one text in the page's world, which SITES pins. With that text nothing is
-    recorded as unlisted; with another text under the same name, the run is, by the function that made the call."""
     async with browser_env(tmp_path, {"/": PAGE}) as env:
         session_id = await env.create("/")
         session = SimpleNamespace(page=env.page(session_id))
