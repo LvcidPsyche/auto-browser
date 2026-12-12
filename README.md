@@ -13,8 +13,6 @@
   <img src="https://glama.ai/mcp/servers/LvcidPsyche/auto-browser/badge" alt="Auto-Browser on Glama: grade A for license, quality, and maintenance" width="420">
 </a>
 
-![Auto Browser demo](docs/assets/demo.gif)
-
 > **Give your AI agent a real browser, with a human in the loop.**
 
 Auto Browser is an MCP-native browser control plane for authorized workflows. It gives MCP clients, LLM agents, and operators a shared Playwright browser with human takeover, reusable auth profiles, approvals, audit trails, and local-first deployment.
@@ -51,6 +49,12 @@ Works with:
 - CAPTCHA solving
 - unauthorized scraping or account automation
 - deceptive identity shaping or bypass tooling
+
+## Responsible use
+
+Use Auto Browser only on accounts and data you are authorized to use, for workflows the site's terms permit, and stop
+when a site blocks the workflow. The full statement, including how a platform can reach the maintainers privately:
+[`docs/responsible-use.md`](./docs/responsible-use.md).
 
 ## What You Get
 
@@ -101,11 +105,14 @@ Every release is also published to GHCR, so you can skip the build:
 docker compose -f docker-compose.yml -f docker-compose.images.yml up -d
 ```
 
-`AUTO_BROWSER_IMAGE_TAG` picks the version: `latest` (the default), a release such as `1.10.1`, or
+`AUTO_BROWSER_IMAGE_TAG` picks the version: `latest` (the default), a release such as `1.19.1`, or
 `edge` for the current `main`. The images are linux/amd64, and each carries an SBOM and a build
 provenance attestation (`gh attestation verify oci://ghcr.io/lvcidpsyche/auto-browser-controller:latest -R LvcidPsyche/auto-browser`).
 The controller image leaves out the agent CLIs; for `*_AUTH_MODE=cli`, build from source with
 `INSTALL_AGENT_CLIS=true`.
+
+Controller images, GitHub release pages and git tags for versions before 1.19.1 are no longer offered; the
+Python packages on PyPI are unchanged. Use 1.19.1 or later.
 
 With isolated sessions, name `docker-compose.images.yml` last, so they start from the published browser image too:
 

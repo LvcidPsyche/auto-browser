@@ -1101,7 +1101,11 @@ class AgentHttpTests(unittest.TestCase):
         endpoints = [
             ("get", "/sessions/session-1/social/posts", None),
             ("post", "/sessions/session-1/social/post", {"text": "hello"}),
-            ("post", "/sessions/session-1/social/login", {"platform": "x", "username": "alice", "password": "secret"}),
+            (
+                "post",
+                "/sessions/session-1/social/login",
+                {"platform": "example", "username": "alice", "password": "secret"},
+            ),
         ]
 
         for method, path, body in endpoints:

@@ -34,6 +34,8 @@ ALICE_BY_HEADER = OperatorIdentity(id="alice", source="header")
 PASSWORD = "alice-proxy-password"
 ALICE_SERVER = "http://alice.example:8080"
 EVIL_SERVER = "http://evil-proxy.example:3128"
+# The hosts these tests save personas for, which set_persona checks against ALLOWED_PROXY_HOSTS.
+SAVED_HOSTS = "alice.example,alice2.example,evil-proxy.example,shared.example,old.example"
 
 
 @pytest.fixture()
@@ -43,7 +45,7 @@ def path(tmp_path: Path) -> Path:
 
 @pytest.fixture()
 def store(path: Path) -> ProxyPersonaStore:
-    return ProxyPersonaStore(path)
+    return ProxyPersonaStore(path, allowed_proxy_hosts=SAVED_HOSTS)
 
 
 def stored(path: Path) -> dict:
@@ -184,7 +186,7 @@ def test_a_persona_from_before_owners_existed_stays_usable_by_everyone(path) -> 
 
 def test_updating_a_legacy_persona_does_not_claim_it(path) -> None:
     write_legacy_file(path)
-    store = ProxyPersonaStore(path)
+    store = ProxyPersonaStore(path, allowed_proxy_hosts=SAVED_HOSTS)
 
     with acting_as(BOB):
         store.set_persona("old", server="http://old.example:2", password="legacy-pw")
@@ -199,7 +201,7 @@ def test_an_owner_added_to_the_file_by_hand_takes_effect_and_survives_saves(path
     data = stored(path)
     data["old"]["owner"] = "alice"
     path.write_text(json.dumps(data), encoding="utf-8")
-    store = ProxyPersonaStore(path)
+    store = ProxyPersonaStore(path, allowed_proxy_hosts=SAVED_HOSTS)
 
     with acting_as(BOB):
         assert store.list_personas() == []
@@ -222,7 +224,7 @@ def test_a_blank_owner_in_the_file_means_unowned(path, value) -> None:
 
 def test_ownerless_personas_are_reported_for_the_startup_warning(path) -> None:
     write_legacy_file(path)
-    store = ProxyPersonaStore(path)
+    store = ProxyPersonaStore(path, allowed_proxy_hosts=SAVED_HOSTS)
     with acting_as(ALICE):
         store.set_persona("alice-us", server=ALICE_SERVER)
 

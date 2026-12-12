@@ -30,28 +30,41 @@ profiles are, and any caller can overwrite or delete it. To make a
 persona private on a deployment with named tokens (API_BEARER_TOKENS), add "owner": "<operator id>"
 to its entry by hand.
 
+Every entry the store writes (a save through the API or MCP) carries "saved_through": "api". Its
+server came from a caller, so it is held to ALLOWED_PROXY_HOSTS when it is saved and again each time
+a session uses it. An entry without that key is the operator's own as far as the store can tell, and
+is used as written.
+
 API (every call acts for the current operator):
   list_personas()              → list of the caller's persona summaries (no passwords, no owner)
   get_persona(name)            → one persona summary (no password), same shape as the list
   set_persona(name, **kwargs)  → create or update a persona; PermissionError if another
-                                 operator owns the name
+                                 operator owns the name, or if the server is outside
+                                 ALLOWED_PROXY_HOSTS
   delete_persona(name)         → remove a persona
   resolve_proxy(name)          → {server, username, password} ready for Playwright; the only
-                                 way to read a stored password, for session creation
+                                 way to read a stored password, for session creation;
+                                 PermissionError for a saved_through entry ALLOWED_PROXY_HOSTS
+                                 no longer lists
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+from .browser.services.session_creation import _allow_and_canonicalize_proxy_server
 from .session_ownership import may_use, verified_operator
 from .utils import PRIVATE_FILE_MODE, atomic_write_text, error_text_for_log, quoted_for_log
 
 logger = logging.getLogger(__name__)
+
+# A scheme as RFC 3986 writes one, followed by "://", at the start of a server: a "://" later on (in a query) is none.
+_SCHEME_PREFIX = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
 
 
 PROXY_PERSONA_FILE_UNREADABLE = (
@@ -92,11 +105,54 @@ class ProxyPersonaDuplicateError(ValueError):
         super().__init__(PROXY_PERSONA_DUPLICATE_ENTRIES)
 
 
+PROXY_PERSONA_SERVER_NOT_ALLOWED = (
+    "a proxy persona saved through the API or MCP must point at a proxy in ALLOWED_PROXY_HOSTS; the operator can "
+    "list it there, or write the persona in PROXY_PERSONA_FILE"
+)
+
+
+class ProxyPersonaServerNotAllowedError(PermissionError):
+    """set_persona refused a server outside ALLOWED_PROXY_HOSTS, or resolve_proxy one saved through the API.
+
+    A class of its own, so the REST route answers a save it refuses 403, as POST /sessions answers an explicit
+    proxy_server outside the list (and this one, from resolve_proxy), where another operator's persona is its 409.
+    The message is fixed, as ProxyPersonaFileError's is.
+    """
+
+    def __init__(self, *_args: object) -> None:
+        super().__init__(PROXY_PERSONA_SERVER_NOT_ALLOWED)
+
+
+PROXY_PERSONA_SERVER_INVALID = (
+    "a proxy persona saved through the API or MCP has a server that is not a valid proxy URL; save it again, or fix "
+    "it in PROXY_PERSONA_FILE"
+)
+
+
+class ProxyPersonaServerInvalidError(PermissionError):
+    """resolve_proxy refused an entry saved through the API whose server the proxy URL check cannot parse (a hand edit).
+
+    The check's own message can quote the host, and the entry can hold credentials, so the message is fixed and the
+    cause is dropped: neither reaches the caller or a log. A PermissionError, so the session is refused as for a server
+    ALLOWED_PROXY_HOSTS no longer lists.
+    """
+
+    def __init__(self, *_args: object) -> None:
+        super().__init__(PROXY_PERSONA_SERVER_INVALID)
+
+
+# The key and value set_persona writes on every entry it saves: the mark of a server a caller chose.
+SAVED_THROUGH_KEY = "saved_through"
+SAVED_THROUGH_API = "api"
+
+
 class ProxyPersonaStore:
     """Read/write proxy personas from a JSON config file."""
 
-    def __init__(self, file_path: str | Path | None):
+    def __init__(self, file_path: str | Path | None, *, allowed_proxy_hosts: str = ""):
         self._path = Path(file_path) if file_path else None
+        # ALLOWED_PROXY_HOSTS, which a persona saved at run time (set_persona) must match; empty refuses every one.
+        self._allowed_proxy_hosts = allowed_proxy_hosts
 
     def _read_object(self) -> dict[str, Any]:
         """The file's top-level object as written; {} only when there is no file.
@@ -204,6 +260,7 @@ class ProxyPersonaStore:
             "password": password,
             "description": description,
             "owner": ProxyPersonaStore._owner_of(persona),
+            SAVED_THROUGH_KEY: persona.get(SAVED_THROUGH_KEY),
         }
 
     # ── Public API ──────────────────────────────────────────────────────────
@@ -214,19 +271,26 @@ class ProxyPersonaStore:
         raw_server = str(persona.get("server", ""))
         display_server = raw_server
         has_embedded_password = False
+        # Without a scheme or "//" at its start (a file entry "user:pass@host:port"), urlsplit reads "user" as the
+        # scheme and finds no netloc, which showed the credentials whole, so such a server is read as a netloc.
+        prefixed = not _SCHEME_PREFIX.match(raw_server) and not raw_server.startswith("//")
         try:
-            parts = urlsplit(raw_server)
+            parts = urlsplit(f"//{raw_server}" if prefixed else raw_server)
+            has_embedded_password = bool(parts.password)  # "user:@host" holds no password
             port = parts.port
-            if parts.username is not None or parts.password is not None or "@" in parts.netloc:
-                has_embedded_password = parts.password is not None
+            if parts.username is not None or has_embedded_password or "@" in parts.netloc:
                 host = parts.hostname or ""
                 host_fmt = f"[{host}]" if ":" in host else host
                 netloc = f"{host_fmt}:{port}" if port is not None else host_fmt
                 display_server = urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+                if prefixed:
+                    display_server = display_server.removeprefix("//")
         except ValueError:
-            if "@" in raw_server:
-                has_embedded_password = True
-                display_server = "[invalid proxy server]"
+            pass  # a port that does not parse: the raw server is judged below
+        # An "@" left in what would be shown is withheld: a browser can read as credentials one urlsplit put in a path
+        # ("http:/user:pass@host"). has_password stays what was found.
+        if "@" in display_server:
+            display_server = "[invalid proxy server]"
         return {
             "name": name,
             "server": display_server,
@@ -290,6 +354,10 @@ class ProxyPersonaStore:
                 "description": description,
             },
         )
+        # A persona saved at run time is a caller's proxy_server under a name, so it passes the explicit proxy_server's
+        # ALLOWED_PROXY_HOSTS check, is saved as that check's canonical URL, and is marked for the same check at use.
+        normalized_persona["server"] = self._allowed_server(normalized_persona["server"])
+        normalized_persona[SAVED_THROUGH_KEY] = SAVED_THROUGH_API
         data = self._load()
         existing = data.get(normalized_name)
         if existing is not None and not may_use(existing.get("owner")):
@@ -317,6 +385,13 @@ class ProxyPersonaStore:
         self._save(saved)
         return self._summary(normalized_name, normalized_persona)
 
+    def _allowed_server(self, server: str) -> str:
+        """The canonical URL of a server ALLOWED_PROXY_HOSTS lists, by the explicit proxy_server's own check."""
+        try:
+            return _allow_and_canonicalize_proxy_server(server, self._allowed_proxy_hosts)
+        except PermissionError:
+            raise ProxyPersonaServerNotAllowedError() from None
+
     def delete_persona(self, name: str) -> bool:
         """Delete a persona. Returns True if deleted, False if not found (or not the caller's)."""
         data = self._load()
@@ -334,7 +409,15 @@ class ProxyPersonaStore:
         Returns: {"server": str, "username": str | None, "password": str | None}
         """
         persona = self._persona_with_password(name)
-        result: dict[str, Any] = {"server": persona["server"]}
+        server = persona["server"]
+        if persona.get(SAVED_THROUGH_KEY) == SAVED_THROUGH_API:
+            # Checked at each use as at its save, so a host taken off ALLOWED_PROXY_HOSTS stops the personas saved for it.
+            try:
+                server = self._allowed_server(server)
+            except ValueError:
+                # A hand edit the check cannot parse: its message can quote the host, beside the entry's credentials.
+                raise ProxyPersonaServerInvalidError() from None
+        result: dict[str, Any] = {"server": server}
         if persona.get("username"):
             result["username"] = persona["username"]
         if persona.get("password"):

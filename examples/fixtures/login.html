@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Demo sign-in</title>
+  </head>
+  <body>
+    <main>
+      <h1>Demo sign-in</h1>
+      <p id="status">Not signed in</p>
+      <form id="sign-in">
+        <label>Username <input name="username" autocomplete="username" required></label>
+        <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+        <button type="submit">Sign in</button>
+      </form>
+    </main>
+    <script>
+      // A local stand-in for a site's sign-in page (examples/login-and-save-profile.md). Signing in keeps one
+      // cookie naming the user, which an auth profile saves; the password is neither stored nor sent.
+      const form = document.getElementById("sign-in");
+      const signedIn = document.cookie.match(/(?:^|; )demo_user=([^;]*)/);
+      if (signedIn) {
+        document.getElementById("status").textContent = "Signed in as " + decodeURIComponent(signedIn[1]);
+        form.hidden = true;
+      }
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const user = new FormData(form).get("username");
+        document.cookie = "demo_user=" + encodeURIComponent(user) + "; path=/; max-age=86400; samesite=lax";
+        location.reload();
+      });
+    </script>
+  </body>
+</html>

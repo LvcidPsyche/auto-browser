@@ -5,18 +5,32 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from app.agent_jobs import AgentJobStore
-from app.approvals import SENSITIVE_TEXT_PREFIX, ApprovalRequiredError, ApprovalStore
-from app.models import ApprovalRecord, BrowserActionDecision
+from app.approvals import CONTROLLER_SCOPE, SENSITIVE_TEXT_PREFIX, ApprovalRequiredError, ApprovalStore
+from app.models import (
+    ApprovalFieldRead,
+    ApprovalKind,
+    ApprovalRecord,
+    BrowserActionDecision,
+    OperatorIdentity,
+)
 from app.orchestrator import BrowserOrchestrator
 from app.providers.base import ProviderDecision
-from app.utils import utc_now
+from app.session_ownership import acting_as
+from app.utils import UTC, utc_now
 
 SECRET = "SuperSecret-Pass-98765!"
+# What refuses the agent's own approval of an action an operator rejected (ApprovalStore.decide).
+REFUSED = "an operator rejected this action"
+ALICE = OperatorIdentity(id="alice", source="token")
+BOB = OperatorIdentity(id="bob", source="token")
+# The id of a record as 1.17.0 stored it (_stored_by_1_17_0).
+LEGACY_ID = "0123456789ab"
 
 
 class ApprovalSecretStorageTests(unittest.IsolatedAsyncioTestCase):
@@ -183,6 +197,264 @@ class ApprovalSecretStorageTests(unittest.IsolatedAsyncioTestCase):
         )
         with self.assertRaisesRegex(PermissionError, "rejected"):
             await self.store.approve(second.id, decided_via="agent")
+
+
+class OperatorRejectionAfterRestartTests(unittest.IsolatedAsyncioTestCase):
+    """An operator's rejection of a type whose text is kept as a digest still stops the agent's own approval of the
+    same action (decided_via="agent", what AUTONOMOUS_APPROVALS uses) after a restart, though the key is per process.
+    """
+
+    async def asyncSetUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+
+    async def asyncTearDown(self) -> None:
+        self._tmp.cleanup()
+
+    async def _start(self, name: str, *, sqlite: bool = True, retention_days: float = 0) -> ApprovalStore:
+        """A store over ``name``'s approvals, started; started again over the same name, a restart. On the backend
+        asked for: a SQLite that failed to start would leave the file store standing in for it."""
+        db_path = self.root / name / "approvals.sqlite3" if sqlite else None
+        store = ApprovalStore(self.root / name / "approvals", db_path=db_path, retention_days=retention_days)
+        await store.startup()
+        self.assertIs(store._primary, store.sqlite_store if sqlite else store.file_store)
+        return store
+
+    def _stored_by_1_17_0(self, name: str, text: str = SECRET) -> None:
+        """An operator's rejection of a type of ``text`` into #pin as 1.17.0 stored it: the text plain, and no word of
+        how its field read, so it loads as unread and the next start digests it (_digest_legacy_secret_texts)."""
+        now = utc_now()
+        record = {
+            "id": LEGACY_ID,
+            "session_id": "sess-1",
+            "kind": "write",
+            "status": "rejected",
+            "created_at": now,
+            "updated_at": now,
+            "reason": "r",
+            "action": self._type_action(text=text).model_dump(mode="json"),
+            "observation": None,
+            "decision_comment": "operator says no",
+            "decided_at": now,
+            "decided_via": "operator",
+            "owner": None,
+            "origin": "action",
+        }
+        approvals = self.root / name / "approvals"
+        approvals.mkdir(parents=True)
+        (approvals / f"{LEGACY_ID}.json").write_text(json.dumps(record), encoding="utf-8")
+
+    @staticmethod
+    def _type_action(*, text: str = SECRET, sensitive: bool = False, **target: str) -> BrowserActionDecision:
+        return BrowserActionDecision(
+            action="type",
+            text=text,
+            sensitive=sensitive,
+            reason="enter code",
+            risk_category="write",
+            **(target or {"selector": "#pin"}),
+        )
+
+    @staticmethod
+    async def _ask(
+        store: ApprovalStore,
+        action: BrowserActionDecision,
+        *,
+        session_id: str = "sess-1",
+        kind: ApprovalKind = "write",
+        field_read: ApprovalFieldRead = "secret",
+    ) -> ApprovalRecord:
+        return await store.create_or_reuse_pending(
+            session_id=session_id, kind=kind, reason="type", action=action, field_read=field_read
+        )
+
+    async def _reject(self, store: ApprovalStore, action: BrowserActionDecision, **asked) -> None:
+        approval = await self._ask(store, action, **asked)
+        await store.reject(approval.id, comment="operator says no")
+
+    async def _agent_decides(self, store: ApprovalStore, action: BrowserActionDecision, **asked) -> str:
+        """What the agent's own approval of ``action``, asked for anew, comes to: "approved", or its refusal."""
+        approval = await self._ask(store, action, **asked)
+        try:
+            return (await store.approve(approval.id, comment="agent", decided_via="agent")).status
+        except PermissionError as exc:
+            return str(exc)
+
+    async def test_an_operators_rejection_stops_the_agent_with_or_without_a_restart(self) -> None:
+        # The file store and SQLite, with and without a restart, for each text kept as a digest: a non-sensitive
+        # type into a field read as secret or unread, and a sensitive one. Before, a restart let the agent approve.
+        for sqlite in (False, True):
+            for restart in (False, True):
+                for sensitive, field_read in ((False, "secret"), (False, "unread"), (True, "plain")):
+                    with self.subTest(sqlite=sqlite, restart=restart, sensitive=sensitive, field_read=field_read):
+                        name = f"{sqlite}-{restart}-{sensitive}-{field_read}"
+                        action = self._type_action(sensitive=sensitive)
+                        store = await self._start(name, sqlite=sqlite)
+                        await self._reject(store, action, field_read=field_read)
+                        if restart:
+                            store = await self._start(name, sqlite=sqlite)
+
+                        self.assertRegex(await self._agent_decides(store, action, field_read=field_read), REFUSED)
+
+    async def test_after_a_restart_a_rejection_in_another_session_does_not_stop_the_agent(self) -> None:
+        store = await self._start("session")
+        await self._reject(store, self._type_action(), session_id="sess-1")
+        store = await self._start("session")
+
+        self.assertEqual(await self._agent_decides(store, self._type_action(), session_id="sess-2"), "approved")
+
+    async def test_after_a_restart_a_rejection_of_another_kind_does_not_stop_the_agent(self) -> None:
+        store = await self._start("kind")
+        await self._reject(store, self._type_action(), kind="write")
+        store = await self._start("kind")
+
+        self.assertEqual(await self._agent_decides(store, self._type_action(), kind="account_change"), "approved")
+
+    async def test_after_a_restart_a_rejection_of_a_type_into_another_field_does_not_stop_the_agent(self) -> None:
+        for name, target in (("selector", {"selector": "#other"}), ("element_id", {"element_id": "el-7"})):
+            with self.subTest(target=name):
+                store = await self._start(name)
+                await self._reject(store, self._type_action())
+                store = await self._start(name)
+
+                self.assertEqual(await self._agent_decides(store, self._type_action(**target)), "approved")
+
+    async def test_after_a_restart_in_controller_scope_only_the_requesters_own_rejection_stops_their_agent(
+        self,
+    ) -> None:
+        for rejected_by, decided in ((BOB, "^approved$"), (ALICE, REFUSED)):
+            with self.subTest(rejected_by=rejected_by.id):
+                store = await self._start(rejected_by.id)
+                with acting_as(rejected_by):
+                    await self._reject(store, self._type_action(), session_id=CONTROLLER_SCOPE)
+                store = await self._start(rejected_by.id)
+
+                with acting_as(ALICE):
+                    self.assertRegex(
+                        await self._agent_decides(store, self._type_action(), session_id=CONTROLLER_SCOPE), decided
+                    )
+
+    async def test_after_a_restart_an_operator_can_still_approve_what_an_operator_rejected(self) -> None:
+        for sqlite in (False, True):
+            with self.subTest(sqlite=sqlite):
+                name = f"operator-{sqlite}"
+                store = await self._start(name, sqlite=sqlite)
+                await self._reject(store, self._type_action())
+                store = await self._start(name, sqlite=sqlite)
+                asked = await self._ask(store, self._type_action())
+
+                approved = await store.approve(asked.id, comment="operator says yes")
+
+                self.assertEqual(approved.status, "approved")
+                self.assertEqual(store.executable_action(approved).text, SECRET)
+
+    async def test_another_text_into_the_same_field_waits_for_an_operator_only_once_the_rejection_cannot_be_read(
+        self,
+    ) -> None:
+        store = await self._start("text")
+        await self._reject(store, self._type_action(text="first-text"))
+        # The process that digested the rejected text tells another text apart from it, as before.
+        self.assertEqual(await self._agent_decides(store, self._type_action(text="second-text")), "approved")
+        store = await self._start("text")
+
+        # A later one cannot, and a rejection only ever restricts: the agent's approval waits for an operator.
+        self.assertRegex(await self._agent_decides(store, self._type_action(text="third-text")), REFUSED)
+
+    async def test_a_plain_rejection_stored_before_1_18_0_still_stops_the_agent_after_the_start_that_digested_it(
+        self,
+    ) -> None:
+        # The first start digests it under that start's key, and the next start cannot read it.
+        for sqlite in (False, True):
+            for field_read in ("plain", "secret", "unread"):
+                with self.subTest(sqlite=sqlite, field_read=field_read):
+                    name = f"legacy-{sqlite}-{field_read}"
+                    self._stored_by_1_17_0(name)
+                    first = await self._start(name, sqlite=sqlite)
+                    digested = await first.get(LEGACY_ID)
+                    self.assertTrue((digested.action.text or "").startswith(SENSITIVE_TEXT_PREFIX))
+                    store = await self._start(name, sqlite=sqlite)
+
+                    decided = await self._agent_decides(store, self._type_action(), field_read=field_read)
+
+                    self.assertRegex(decided, REFUSED)
+
+    async def test_a_rejection_this_process_digested_is_told_apart_from_another_text_however_it_was_written(
+        self,
+    ) -> None:
+        # Its digest is this process's whether the record was written digested when asked for, when asked again
+        # where the field read secret (escalated), or by the startup migration.
+        store = await self._start("created")
+        await self._reject(store, self._type_action())
+        self.assertEqual(await self._agent_decides(store, self._type_action(text="other-text")), "approved")
+
+        store = await self._start("escalated")
+        first = await self._ask(store, self._type_action(), field_read="plain")
+        escalated = await self._ask(store, self._type_action(), field_read="secret")
+        self.assertEqual(escalated.id, first.id)
+        self.assertTrue((escalated.action.text or "").startswith(SENSITIVE_TEXT_PREFIX))
+        await store.reject(escalated.id, comment="operator says no")
+        self.assertEqual(await self._agent_decides(store, self._type_action(text="other-text")), "approved")
+
+        self._stored_by_1_17_0("migrated")
+        store = await self._start("migrated")
+        self.assertEqual(await self._agent_decides(store, self._type_action(text="other-text")), "approved")
+
+    async def test_a_text_hashed_only_to_be_compared_leaves_no_digest_behind(self) -> None:
+        store = await self._start("compared")
+        asked = await self._ask(store, self._type_action())
+        await store.reject(asked.id, comment="operator says no")
+        kept = set(store._own_text_digests)
+        self.assertEqual(len(kept), 1)
+
+        self.assertFalse(store.covers(asked, self._type_action(text="compared-text")))
+        # Compared with the rejected digest, then written plain: its field read plain.
+        plain = self._type_action(text="plain-text")
+        self.assertEqual(await self._agent_decides(store, plain, field_read="plain"), "approved")
+
+        self.assertEqual(store._own_text_digests, kept)
+
+    async def test_a_digest_goes_with_the_last_record_that_holds_it_when_the_retention_removes_records(self) -> None:
+        store = await self._start("retention", retention_days=30)
+        await self._reject(store, self._type_action(), session_id="sess-old")
+        await self._reject(store, self._type_action(text="shared-text"), session_id="sess-old")
+        # The same text in another session: the same digest, in a record the retention keeps.
+        await self._reject(store, self._type_action(text="shared-text"), session_id="sess-new")
+        records = await store.list(status="rejected")
+        for record in records:
+            if record.session_id == "sess-old":
+                record.decided_at = (datetime.now(UTC) - timedelta(days=31)).isoformat()
+                await store._persist(record)
+        (kept,) = [record for record in records if record.session_id == "sess-new"]
+        self.assertEqual(len(store._own_text_digests), 2)
+
+        self.assertEqual(await store.prune_decided(), 2)
+
+        self.assertEqual(store._own_text_digests, {(kept.action.text or "").removeprefix(SENSITIVE_TEXT_PREFIX)})
+
+    async def test_a_text_stored_plain_that_reads_like_a_digest_is_compared_as_the_text_it_is(self) -> None:
+        # A type into a field read plain keeps its text whatever it says, the digest's marker and 64 hex included:
+        # compared as that text in the process that wrote it, and after a restart.
+        lookalike = f"{SENSITIVE_TEXT_PREFIX}{'a' * 64}"
+        other = self._type_action(text="other-text")
+        store = await self._start("lookalike")
+        await self._reject(store, self._type_action(text=lookalike), field_read="plain")
+        stored = (await store.list(status="rejected"))[0]
+        self.assertEqual(stored.action.text, lookalike)
+        self.assertEqual(await self._agent_decides(store, other, field_read="plain"), "approved")
+        store = await self._start("lookalike")
+
+        self.assertEqual(await self._agent_decides(store, other, field_read="plain"), "approved")
+
+    async def test_a_text_kept_digested_that_is_no_digest_is_compared_as_the_text_it_is(self) -> None:
+        # Stored by 1.17.0 with the digest's marker before something that is no digest of 64 lowercase hex: the
+        # migration leaves a text with the marker as it is, so it stays what it was typed as.
+        for suffix in ("not-a-digest", "A" * 64, "a" * 63, "a" * 65):
+            with self.subTest(suffix=suffix):
+                name = f"marker-{len(suffix)}-{suffix[0]}"
+                self._stored_by_1_17_0(name, text=f"{SENSITIVE_TEXT_PREFIX}{suffix}")
+                store = await self._start(name)
+
+                self.assertEqual(await self._agent_decides(store, self._type_action(text="other-text")), "approved")
 
 
 class OrchestratorSecretRedactionTests(unittest.IsolatedAsyncioTestCase):

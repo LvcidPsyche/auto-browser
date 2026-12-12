@@ -20,6 +20,13 @@ It is not for:
 - stealth/evasion work
 - unauthorized scraping or account access
 
+The controller works on whatever page its user opens, and it has no per-site automation: no page script, selector or
+flow written to operate one particular website or app. Page scripts find elements by standard HTML and ARIA attributes
+and the controller's own markers. They do not select by a site's own markup (`data-*` attributes, class names, or
+fragments of attribute values); the one-time-code field finder is the one exception.
+`controller/tests/test_page_script_selectors.py` enforces the parts of this that a test can see. Release files and
+images are published only by the release workflows, never by hand.
+
 ## Development setup
 
 ```bash
@@ -48,6 +55,8 @@ python3 -m pip install -e ./controller[dev] -c controller/constraints.txt
 
 Please:
 - keep diffs small
+- build, test and demo against local fixture pages, never a third-party platform whose terms forbid automation
+  ([`docs/responsible-use.md`](./docs/responsible-use.md))
 - prefer obvious code over clever code
 - add or update tests when behavior changes
 - update docs for new endpoints, env vars, or workflows
@@ -74,6 +83,7 @@ We will close or decline contributions that add:
 - CAPTCHA solving integrations
 - deceptive fingerprint spoofing
 - features aimed at bypassing site protections
+- site-specific playbooks, selectors or login flows for one website
 
 ## Issue quality bar
 

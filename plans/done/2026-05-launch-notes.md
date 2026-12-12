@@ -44,7 +44,7 @@ Use `v1.2.1` for current public release references.
 
 - Tuesday to Thursday
 - 8am–10am US Eastern for Hacker News
-- post to HN + Reddit + X/Discord the same day
+- post to HN + Reddit + Discord the same day
 
 ## Suggested first public issues
 
@@ -70,7 +70,6 @@ See `docs/good-first-issues.md`.
 - [ ] post Show HN — title: `Show HN: Auto Browser – open-source MCP browser agent with human takeover`
 - [ ] post to r/LocalLLaMA
 - [ ] post to Anthropic Discord `#show-and-tell` channel
-- [ ] post X/Twitter thread with demo GIF
 - [ ] submit PR to `awesome-mcp-servers` (https://github.com/punkpeye/awesome-mcp-servers)
 - [ ] submit PR to `awesome-playwright` (https://github.com/mxschmitt/awesome-playwright)
 

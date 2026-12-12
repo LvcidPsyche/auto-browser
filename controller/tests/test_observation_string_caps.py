@@ -3,8 +3,8 @@
 `href`, `type`, `role`, the title, a form's `action` and `method`, and a field's or the focused element's `name` and
 `id` went into the observation as the page wrote them. A page could make a megabyte-long attribute, and it reached
 model prompts, MCP clients and logs; only the element count was bounded. The same held for the find_elements
-scripts, the feed and profile extractors and the CDP asset references. The scripts are run under Node against
-minimal fake DOM elements (no browser), as in tests/test_element_naming.py.
+scripts and the CDP asset references. The scripts are run under Node against minimal fake DOM elements (no browser), as
+in tests/test_element_naming.py.
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ function fake(tag, attrs, extra) {
     hasAttribute: (name) => name in attrs,
     querySelector: () => null,
     closest: () => null,
-    getBoundingClientRect: () => ({ x: 1, y: 2, width: 30, height: 10, top: 2 }),
+    getBoundingClientRect: () => ({ x: 1, y: 2, width: 30, height: 10 }),
   }, extra);
 }
 const link = fake('a', { name: big('n', 'go'), type: big('t', 'button'), role: big('r', 'menuitem') }, {
@@ -49,10 +49,6 @@ const link = fake('a', { name: big('n', 'go'), type: big('t', 'button'), role: b
   id: big('i', 'link-1'),
   value: big('v', 'val'),
   className: big('c', 'btn primary'),
-  innerText: 'a post long enough to count as one',
-  querySelectorAll: (sel) => (
-    sel === 'a[href]' ? [{ href: bigUrl('l') }]
-      : sel === 'img[src]' ? [{ src: bigUrl('s') }] : []),
 });
 const field = fake('input', { type: big('y', 'text'), name: big('f', 'email') }, { id: big('j', 'email-field') });
 const formAttribute = (name) => (name === 'action' ? big('a', '/login') : name === 'method' ? big('m', 'post') : null);
@@ -64,8 +60,6 @@ const form = {
 };
 globalThis.window = {
   getComputedStyle: () => ({ visibility: 'visible', display: 'block', backgroundImage: big('b', 'none') }),
-  location: { href: bigUrl('u') },
-  scrollY: 0,
 };
 globalThis.NodeFilter = { SHOW_TEXT: 4 };
 let walked = false;
@@ -74,12 +68,12 @@ globalThis.document = {
   body: { innerText: 'body' },
   title: big('T', 'Sign in'),
   forms: [form],
-  querySelectorAll: (sel) => (sel.startsWith('a,') || sel.startsWith('article') || sel === 'sel' ? [link] : []),
+  querySelectorAll: (sel) => (sel.startsWith('a,') || sel === 'sel' ? [link] : []),
   querySelector: (sel) => {
     if (sel === 'target') {
       return fake('img', {}, { src: bigUrl('s'), href: bigUrl('k'), currentSrc: bigUrl('z') });
     }
-    return sel.includes('avatar') ? { src: bigUrl('q') } : null;
+    return null;
   },
   createTreeWalker: () => ({
     nextNode: () => (walked ? null : ((walked = true), { textContent: 'needle', parentElement: link })),
@@ -88,12 +82,10 @@ globalThis.document = {
 const interactables = (%(interactables)s)(10, null);
 const active = (%(active)s)(null, null);
 const summary = (%(summary)s)(100, null);
-const posts = (%(posts)s)(5);
-const profile = (%(profile)s)();
 const foundByText = (%(find_text)s)(['needle', false, 5, 5]);
 const foundBySelector = (%(find_selector)s)(['sel', 5]);
 const assets = (%(assets)s);
-console.log(JSON.stringify({ interactables, active, summary, posts, profile, foundByText, foundBySelector, assets }));
+console.log(JSON.stringify({ interactables, active, summary, foundByText, foundBySelector, assets }));
 """
 
 
@@ -104,8 +96,6 @@ def _run_scripts(mode: str) -> dict:
         "interactables": browser_scripts.INTERACTABLES_SCRIPT,
         "active": browser_scripts.ACTIVE_ELEMENT_SCRIPT,
         "summary": browser_scripts.PAGE_SUMMARY_SCRIPT,
-        "posts": browser_scripts.EXTRACT_POSTS_SCRIPT,
-        "profile": browser_scripts.EXTRACT_PROFILE_SCRIPT,
         "find_text": browser_scripts.FIND_ELEMENTS_TEXT_SCRIPT,
         "find_selector": browser_scripts.FIND_ELEMENTS_SELECTOR_SCRIPT,
         "assets": browser_scripts.ELEMENT_ASSETS_SCRIPT.replace("__SELECTOR__", json.dumps("target")),
@@ -168,15 +158,9 @@ def test_find_elements_scripts_cap_their_strings() -> None:
 
 
 @pytest.mark.skipif(NODE is None, reason="node not available")
-def test_feed_profile_and_cdp_asset_scripts_cap_their_urls() -> None:
+def test_the_cdp_asset_script_caps_its_urls() -> None:
     out = _run_scripts("huge")
 
-    post = out["posts"][0]
-    for url in (*post["links"], *post["images"]):
-        _within(url, AB_HREF_MAX)
-    _within(out["profile"]["url"], AB_HREF_MAX)
-    _within(out["profile"]["avatar_url"], AB_HREF_MAX)
-    _within(out["profile"]["page_title"], AB_TITLE_MAX)
     for key in ("src", "href", "currentSrc", "backgroundImage"):
         _within(out["assets"][key], AB_HREF_MAX)
 
@@ -218,6 +202,4 @@ def test_ordinary_values_are_unchanged() -> None:
             "val",
             "btn primary",
         )
-    assert out["posts"][0]["links"] == ["https://example.com/a?b=c"]
-    assert out["profile"]["url"] == "https://example.com/a?b=c"
     assert out["assets"]["src"] == "https://example.com/a?b=c"

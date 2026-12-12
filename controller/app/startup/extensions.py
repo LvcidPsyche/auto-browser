@@ -250,7 +250,6 @@ def _disable_extracted_social_state(app) -> None:
     app.state.youtube_client = None
     app.state.instagram_client = None
     app.state.reddit_client = None
-    app.state.x_client = None
     app.state.veo3_client = None
     app.state.viral_engine = None
     logger.info("startup.social: social/Veo3 integrations are extracted from the controller")

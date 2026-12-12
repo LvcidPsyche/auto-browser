@@ -62,7 +62,7 @@ class ControllerServices:
 
 
 def build_controller_services(settings: Settings, *, version: str) -> ControllerServices:
-    proxy_store = ProxyPersonaStore(settings.proxy_persona_file)
+    proxy_store = ProxyPersonaStore(settings.proxy_persona_file, allowed_proxy_hosts=settings.allowed_proxy_hosts)
     manager = BrowserManager(settings, proxy_store=proxy_store)
     providers = ProviderRegistry(settings)
     orchestrator = BrowserOrchestrator(manager, providers)

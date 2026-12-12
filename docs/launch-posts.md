@@ -25,7 +25,7 @@ What it does:
 - Docker-based isolated browser sessions
 
 The demo flow that best explains it is:
-1. log into Outlook once
+1. log in once through human takeover (the walkthrough uses a local demo page)
 2. save an auth profile
 3. reopen a fresh browser session already logged in
 
@@ -61,28 +61,10 @@ It’s a local-first browser control plane for authorized workflows:
 The main use case is not scraping. It’s “log in once, save session, reuse it across agent workflows.”
 
 Example:
-- sign into Outlook manually once
-- save `outlook-default`
+- sign in manually once
+- save it as an auth profile
 - future sessions resume from that auth profile
 
 Repo:
 https://github.com/LvcidPsyche/auto-browser
-```
-
-## X / Twitter
-
-```text
-Open-sourced Auto Browser today.
-
-It’s a local-first MCP-native browser agent for authorized workflows.
-
-- Playwright + FastAPI
-- real MCP server
-- reusable auth profiles
-- noVNC human takeover
-- approvals + audit trails
-
-Best demo: log into Outlook once, save the auth profile, reopen a fresh logged-in session later.
-
-Repo: https://github.com/LvcidPsyche/auto-browser
 ```

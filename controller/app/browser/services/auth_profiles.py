@@ -281,8 +281,6 @@ class BrowserAuthProfileService:
 
     def current_platform(self, session: "BrowserSession") -> str | None:
         host = (urlparse(session.page.url).hostname or "").lower()
-        if self._host_matches(host, "x.com", "twitter.com"):
-            return "x"
         if self._host_matches(host, "instagram.com"):
             return "instagram"
         if self._host_matches(host, "linkedin.com"):

@@ -127,7 +127,7 @@ class ProxyPersonaStoreTests(unittest.TestCase):
     def test_set_persona_normalizes_values_and_delete_removes_it(self) -> None:
         with tempfile.TemporaryDirectory() as tempdir:
             path = Path(tempdir) / "proxy-personas.json"
-            store = ProxyPersonaStore(path)
+            store = ProxyPersonaStore(path, allowed_proxy_hosts="http://proxy.example.com:8080")
 
             summary = store.set_persona(
                 " us-east ",
