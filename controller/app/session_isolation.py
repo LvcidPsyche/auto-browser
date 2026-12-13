@@ -1298,18 +1298,15 @@ class DockerBrowserNodeProvisioner:
         if novnc_port is None:
             raise RuntimeError("Isolated browser container did not publish a noVNC port")
         # The published port is right when the person reaches the container directly, and wrong behind a proxy
-        # that serves the takeover host on 443: the URL then carries a port nothing listens on.
+        # that serves the takeover host on its own port: the URL then carries a port the proxy does not serve.
         configured_port = self.settings.isolated_takeover_port
-        port_suffix = "" if configured_port == "none" else f":{novnc_port if configured_port == 'auto' else configured_port}"
+        url_port = novnc_port if configured_port == "auto" else configured_port
+        port_suffix = "" if url_port == "none" else f":{url_port}"
         # {port} is the published host port whether or not the URL carries a port: a proxy that maps /vnc/<port>/
-        # to the container needs it as a path segment. {session_id} tells apart two sessions whose links would
-        # otherwise be identical, which is what a fixed or omitted port leaves behind.
+        # to the container needs it as a path segment. {session_id} tells apart two sessions whose addresses a
+        # fixed or omitted port would leave identical.
         path = self.settings.isolated_takeover_path.format(port=novnc_port, session_id=session_id)
-        return (
-            f"{self.settings.isolated_takeover_scheme}://"
-            f"{self.settings.isolated_takeover_host}{port_suffix}"
-            f"{path}"
-        )
+        return f"{self.settings.isolated_takeover_scheme}://{self.settings.isolated_takeover_host}{port_suffix}{path}"
 
     def _local_runtime_root(self, session_id: str) -> Path:
         return Path(self.settings.artifact_root).resolve().parent / "browser-sessions" / session_id

@@ -200,15 +200,15 @@ class Settings(BaseSettings):
     isolated_takeover_host: str = Field("127.0.0.1", alias="ISOLATED_TAKEOVER_HOST")
     isolated_takeover_scheme: str = Field("http", alias="ISOLATED_TAKEOVER_SCHEME")
     # May carry {port} (the host port Docker published for the container's noVNC, always, even when the URL itself
-    # has no port) and {session_id}. A proxy that maps a path to a container needs one of them: with a bare path
-    # every isolated session hands out the same link, and a person can be sent to another session's browser.
+    # has no port) and {session_id}. A proxy that maps a path to a container needs one of them: with
+    # ISOLATED_TAKEOVER_PORT none or a number and a bare path, every isolated session's link has the same address.
     isolated_takeover_path: str = Field(
         "/vnc.html?autoconnect=true&resize=scale",
         alias="ISOLATED_TAKEOVER_PATH",
     )
     # The port put in an isolated session's takeover URL. auto: the host port Docker published for the
-    # container's noVNC (the old behaviour). none: no port at all, for a reverse proxy that serves the takeover
-    # host on 443 and forwards to the container itself. A number: that fixed external port instead.
+    # container's noVNC (the default). none: no port at all, for a reverse proxy that serves the takeover host
+    # on the scheme's own port and forwards to the container itself. A number: that fixed external port instead.
     isolated_takeover_port: str = Field("auto", alias="ISOLATED_TAKEOVER_PORT")
     # per_session gives each docker_ephemeral browser its own bridge network,
     # joined by the controller, so one session's browser cannot reach another's
@@ -570,33 +570,35 @@ class Settings(BaseSettings):
     @field_validator("isolated_takeover_path")
     @classmethod
     def _validate_takeover_path(cls, value: str) -> str:
-        # A typo here would otherwise fail at the first session, not at startup, which is where the port validator
-        # already puts it.
+        # A typo here stops startup, as a bad ISOLATED_TAKEOVER_PORT does, and not the first session.
         try:
-            names = {name for _, name, _, _ in string.Formatter().parse(value) if name is not None}
+            fields = [field for field in string.Formatter().parse(value) if field[1] is not None]
         except ValueError as exc:
             raise ValueError(f"ISOLATED_TAKEOVER_PATH is not a valid template: {exc}") from exc
-        unknown = names - {"port", "session_id"}
+        unknown = {name for _, name, _, _ in fields} - {"port", "session_id"}
         if unknown:
             raise ValueError(
                 "ISOLATED_TAKEOVER_PATH may only use {port} and {session_id}, not "
                 + ", ".join("{" + name + "}" for name in sorted(unknown))
             )
-        return value
+        # A format spec can hold a placeholder of its own, which the name check above does not see, and any other
+        # spec or conversion could change the port or the id in the link.
+        if any(spec or conversion for _, _, spec, conversion in fields):
+            raise ValueError("ISOLATED_TAKEOVER_PATH takes {port} and {session_id} with no format spec or conversion")
+        # Without its slash the path would run into the host's name, or into the port, in the URL.
+        return value if value.startswith("/") else f"/{value}"
 
     @field_validator("isolated_takeover_port")
     @classmethod
     def _validate_takeover_port(cls, value: str) -> str:
-        text = (value or "").strip().lower()
+        text = value.strip().lower()
         if text in {"", "auto"}:
             return "auto"
-        if text in {"none", "omit"}:
+        if text == "none":
             return "none"
-        if text.isdigit() and 1 <= int(text) <= 65535:
+        if text.isdecimal() and 1 <= int(text) <= 65535:
             return str(int(text))
-        raise ValueError(
-            "ISOLATED_TAKEOVER_PORT must be 'auto', 'none', or a port number between 1 and 65535"
-        )
+        raise ValueError("ISOLATED_TAKEOVER_PORT must be 'auto', 'none', or a port number between 1 and 65535")
 
     @field_validator("cron_timezone", mode="before")
     @classmethod
