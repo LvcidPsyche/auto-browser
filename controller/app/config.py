@@ -4,6 +4,7 @@ import os
 import posixpath
 import random
 import re
+import string
 from functools import lru_cache
 from pathlib import PurePosixPath
 from typing import Literal
@@ -15,6 +16,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from .browser_sandbox import SECCOMP_PROFILE_PATH
 from .session_share import SHARE_TOKEN_MAX_TTL_SECONDS
 from .stealth.fingerprint import CHROME_UA_POOL
+from .utils import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -198,10 +200,17 @@ class Settings(BaseSettings):
     isolated_browser_cpus: float = Field(0.0, alias="ISOLATED_BROWSER_CPUS")
     isolated_takeover_host: str = Field("127.0.0.1", alias="ISOLATED_TAKEOVER_HOST")
     isolated_takeover_scheme: str = Field("http", alias="ISOLATED_TAKEOVER_SCHEME")
+    # May carry {port} (the host port Docker published for the container's noVNC, always, even when the URL itself
+    # has no port) and {session_id}. A proxy that maps a path to a container needs one of them: with
+    # ISOLATED_TAKEOVER_PORT none or a number and a bare path, every isolated session's link has the same address.
     isolated_takeover_path: str = Field(
         "/vnc.html?autoconnect=true&resize=scale",
         alias="ISOLATED_TAKEOVER_PATH",
     )
+    # The port put in an isolated session's takeover URL. auto: the host port Docker published for the
+    # container's noVNC (the default). none: no port at all, for a reverse proxy that serves the takeover host
+    # on the scheme's own port and forwards to the container itself. A number: that fixed external port instead.
+    isolated_takeover_port: str = Field("auto", alias="ISOLATED_TAKEOVER_PORT")
     # per_session gives each docker_ephemeral browser its own bridge network,
     # joined by the controller, so one session's browser cannot reach another's
     # Playwright server (9223), noVNC (6080) or the shared browser-node. shared
@@ -558,6 +567,39 @@ class Settings(BaseSettings):
         if isinstance(value, float) and not math.isfinite(value):
             raise ValueError(f"{info.field_name} must be a finite number, got {value!r}")
         return value
+
+    @field_validator("isolated_takeover_path")
+    @classmethod
+    def _validate_takeover_path(cls, value: str) -> str:
+        # A typo here stops startup, as a bad ISOLATED_TAKEOVER_PORT does, and not the first session.
+        try:
+            fields = [field for field in string.Formatter().parse(value) if field[1] is not None]
+        except ValueError as exc:
+            raise ValueError(f"ISOLATED_TAKEOVER_PATH is not a valid template: {error_text(exc)}") from exc
+        unknown = {name for _, name, _, _ in fields} - {"port", "session_id"}
+        if unknown:
+            raise ValueError(
+                "ISOLATED_TAKEOVER_PATH may only use {port} and {session_id}, not "
+                + ", ".join("{" + name + "}" for name in sorted(unknown))
+            )
+        # A format spec can hold a placeholder of its own, which the name check above does not see, and any other
+        # spec or conversion could change the port or the id in the link.
+        if any(spec or conversion for _, _, spec, conversion in fields):
+            raise ValueError("ISOLATED_TAKEOVER_PATH takes {port} and {session_id} with no format spec or conversion")
+        # Without its slash the path would run into the host's name, or into the port, in the URL.
+        return value if value.startswith("/") else f"/{value}"
+
+    @field_validator("isolated_takeover_port")
+    @classmethod
+    def _validate_takeover_port(cls, value: str) -> str:
+        text = value.strip().lower()
+        if text in {"", "auto"}:
+            return "auto"
+        if text == "none":
+            return "none"
+        if text.isdecimal() and 1 <= int(text) <= 65535:
+            return str(int(text))
+        raise ValueError("ISOLATED_TAKEOVER_PORT must be 'auto', 'none', or a port number between 1 and 65535")
 
     @field_validator("cron_timezone", mode="before")
     @classmethod

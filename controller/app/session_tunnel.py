@@ -4,6 +4,7 @@ import asyncio
 import ipaddress
 import json
 import logging
+import string
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -426,16 +427,14 @@ class IsolatedSessionTunnelBroker:
         local_port: int,
     ) -> IsolatedSessionTunnel:
         public_host = self.settings.isolated_tunnel_public_host or self.settings.isolated_tunnel_host
-        public_path = self.settings.isolated_takeover_path
-        if not public_path.startswith("/"):
-            public_path = f"/{public_path}"
         return IsolatedSessionTunnel(
             session_id=session_id,
             remote_port=remote_port,
             local_host=local_host,
             local_port=local_port,
             public_takeover_url=(
-                f"{self.settings.isolated_tunnel_public_scheme}://{public_host}:{remote_port}{public_path}"
+                f"{self.settings.isolated_tunnel_public_scheme}://{public_host}:{remote_port}"
+                f"{self.settings.isolated_takeover_path.format()}"
             ),
             info_path=self.root / f"{session_id}.json",
             log_path=self.root / f"{session_id}.log",
@@ -593,6 +592,14 @@ class IsolatedSessionTunnelBroker:
 
         if self.settings.isolated_tunnel_remote_port_start > self.settings.isolated_tunnel_remote_port_end:
             raise RuntimeError("ISOLATED_TUNNEL_REMOTE_PORT_START must be <= ISOLATED_TUNNEL_REMOTE_PORT_END")
+
+        # A tunnel forwards straight to the container's noVNC, with no proxy to route by the path, so its link
+        # fills in no placeholder.
+        if any(name is not None for _, name, _, _ in string.Formatter().parse(self.settings.isolated_takeover_path)):
+            raise RuntimeError(
+                "ISOLATED_TAKEOVER_PATH with {port} or {session_id} is for a reverse proxy; a session tunnel forwards "
+                "straight to the container, so ISOLATED_TUNNEL_ENABLED=true takes a path without them"
+            )
 
     @staticmethod
     def _tail_file(path: Path, *, max_chars: int = 800) -> str | None:

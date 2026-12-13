@@ -6,6 +6,23 @@ All notable changes to auto-browser are documented here.
 
 The client, LangChain and MCP bridge packages change only in their READMEs and, for the client, a module docstring.
 
+### Added
+
+- **`ISOLATED_TAKEOVER_PORT` sets the port in an isolated session's takeover URL (#277).** `auto`, the default,
+  keeps the host port Docker published; `none` leaves the port out, for a reverse proxy that serves
+  `ISOLATED_TAKEOVER_HOST` on the scheme's own port (443 with `ISOLATED_TAKEOVER_SCHEME=https`); a number puts
+  that port in. An empty value means `auto`, and any other value is refused at startup. Thanks to @mgkvibez
+  (#290).
+- **`ISOLATED_TAKEOVER_PATH` takes `{port}` and `{session_id}` (#290).** With `ISOLATED_TAKEOVER_PORT=none` or a
+  number, a path with neither gives every isolated session's link the same address, and a proxy has nothing to
+  pick the session's container by. With `/vnc/{port}/vnc.html?autoconnect=true&resize=scale`, the proxy maps
+  `/vnc/<port>/` to that session's published port, and noVNC opens its WebSocket beside the page, at
+  `/vnc/<port>/websockify`, so it follows the same rule. The proxy passes the browser's `Host` header through.
+  A path without its leading slash gets one. `{port}` is the published host port whatever `ISOLATED_TAKEOVER_PORT`
+  is, including `none`, where it appears only in the path. Any other placeholder, a format spec or conversion on
+  one, or an unpaired brace, is refused at startup, and so is a placeholder together with
+  `ISOLATED_TUNNEL_ENABLED=true`: a tunnel's link goes straight to the container.
+
 ### Documentation
 
 - **`docs/responsible-use.md`** covers authorized use, which contributions the project accepts, testing on local

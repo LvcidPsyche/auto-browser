@@ -439,7 +439,7 @@ class DockerBrowserNodeProvisioner:
             await asyncio.to_thread(pending.container.reload)
             ports = pending.container.attrs.get("NetworkSettings", {}).get("Ports", {})
             novnc_port = self._extract_host_port(ports, "6080/tcp")
-            takeover_url = self._build_takeover_url(novnc_port)
+            takeover_url = self._build_takeover_url(novnc_port, pending.session_id)
             runtime = IsolatedBrowserRuntime(
                 session_id=pending.session_id,
                 container_id=str(pending.container.id),
@@ -1294,14 +1294,19 @@ class DockerBrowserNodeProvisioner:
             return None
         return int(binding["HostPort"])
 
-    def _build_takeover_url(self, novnc_port: int | None) -> str:
+    def _build_takeover_url(self, novnc_port: int | None, session_id: str) -> str:
         if novnc_port is None:
             raise RuntimeError("Isolated browser container did not publish a noVNC port")
-        return (
-            f"{self.settings.isolated_takeover_scheme}://"
-            f"{self.settings.isolated_takeover_host}:{novnc_port}"
-            f"{self.settings.isolated_takeover_path}"
-        )
+        # The published port is right when the person reaches the container directly, and wrong behind a proxy
+        # that serves the takeover host on its own port: the URL then carries a port the proxy does not serve.
+        configured_port = self.settings.isolated_takeover_port
+        url_port = novnc_port if configured_port == "auto" else configured_port
+        port_suffix = "" if url_port == "none" else f":{url_port}"
+        # {port} is the published host port whether or not the URL carries a port: a proxy that maps /vnc/<port>/
+        # to the container needs it as a path segment. {session_id} tells apart two sessions whose addresses a
+        # fixed or omitted port would leave identical.
+        path = self.settings.isolated_takeover_path.format(port=novnc_port, session_id=session_id)
+        return f"{self.settings.isolated_takeover_scheme}://{self.settings.isolated_takeover_host}{port_suffix}{path}"
 
     def _local_runtime_root(self, session_id: str) -> Path:
         return Path(self.settings.artifact_root).resolve().parent / "browser-sessions" / session_id
