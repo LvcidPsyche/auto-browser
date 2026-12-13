@@ -16,6 +16,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from .browser_sandbox import SECCOMP_PROFILE_PATH
 from .session_share import SHARE_TOKEN_MAX_TTL_SECONDS
 from .stealth.fingerprint import CHROME_UA_POOL
+from .utils import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -574,7 +575,7 @@ class Settings(BaseSettings):
         try:
             fields = [field for field in string.Formatter().parse(value) if field[1] is not None]
         except ValueError as exc:
-            raise ValueError(f"ISOLATED_TAKEOVER_PATH is not a valid template: {exc}") from exc
+            raise ValueError(f"ISOLATED_TAKEOVER_PATH is not a valid template: {error_text(exc)}") from exc
         unknown = {name for _, name, _, _ in fields} - {"port", "session_id"}
         if unknown:
             raise ValueError(
