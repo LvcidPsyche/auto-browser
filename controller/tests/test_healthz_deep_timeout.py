@@ -350,7 +350,7 @@ class DeepHealthAnswerTests(unittest.IsolatedAsyncioTestCase):
         read_text.assert_not_called()
         self.assertEqual(answer["checks"][0]["details"]["source"], "embedded")
         page = (await (await browser.new_context()).new_page()).set_content
-        self.assertIn('data-ab-deep-health="ready"', page.await_args.args[0])
+        self.assertEqual(page.await_args.args[0], system._DEEP_HEALTH_HTML)
 
 
 class ReadyzConnectTests(unittest.IsolatedAsyncioTestCase):
