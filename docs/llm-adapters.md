@@ -220,7 +220,9 @@ If a provider still proposes a side effect, the controller does not trust it bli
 - in `governed`, every non-read decision requires approval, including ordinary click/type writes
 - the step/run returns `approval_required` until an approval token is supplied
   (with `AUTONOMOUS_APPROVALS=true` the agent approves its own action instead; the
-  approval is still recorded)
+  approval is still recorded. After an operator's rejection the agent's own approvals
+  are paused, and the step returns `approval_required` until an operator approves it or
+  the pause is lifted: see `docs/mcp-clients.md`)
 
 ## Important limits
 
@@ -291,7 +293,10 @@ If a provider still proposes a side effect, the controller does not trust it bli
   asking is what gave up). Other calls still wait on the page (its title, mouse and keyboard input, the checks
   after an action), so a page that hangs in its click handler holds that action until it answers. A change sent to
   the world (a focus, a selection, the upload's marker) whose answer is lost after it was sent fails as
-  `change_unconfirmed` (not retryable): observe the page before acting again.
+  `change_unconfirmed` (not retryable): observe the page before acting again. A click or `type` whose target the
+  controller cannot read (no answer in time, or a read error) fails with `target_classification_failed` (retryable;
+  HTTP 409 over REST, an MCP tool error with that code, `error_code` 409 in an agent step): observe the page again
+  and retry.
 - Provider calls are awaited HTTP requests made from the API process; there is no separate model worker.
 - Provider HTTP calls retry timeouts, network errors, `429` and `5xx` responses with exponential backoff (`MODEL_MAX_RETRIES`, `MODEL_RETRY_BACKOFF_SECONDS`); a `Retry-After` header on a `429`/`5xx` lengthens the wait (capped).
 - Live provider execution depends on either provider API keys or mounted CLI auth state under `CLI_HOME` (OpenAI can also use `host_bridge`).

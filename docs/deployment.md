@@ -1096,10 +1096,12 @@ listed operator's named token (see [production hardening](./production-hardening
 
 `docker compose stop` and `restart` send the controller SIGTERM. uvicorn stops taking connections and waits up to 5
 seconds for the requests in flight (the image starts it with `--timeout-graceful-shutdown 5`), cancels what is still
-running, and then the controller cleans up: the maintenance loop, the cron scheduler and the job queue stop, and
-every session is closed, one after another (an isolated session can take about 10 seconds). Compose gives the
-controller `stop_grace_period: 60s` for all of it, so the cleanup has 55; Docker kills a controller still running
-after that, and a session whose close was cut short can leave its container or tunnel behind.
+running, and then the controller cleans up: the maintenance loop, the cron scheduler and the job queue stop, every
+session is closed, one after another (an isolated session can take about 10 seconds), and last it waits up to 15
+seconds for approval writes under way, with a warning if one outlasts that. A step that fails is logged
+(`shutdown: the <step> step failed: <error>`) and the steps after it run. Compose gives the controller
+`stop_grace_period: 60s` for all of it, so the cleanup has 55; Docker kills a controller still running after that,
+and a session whose close was cut short can leave its container or tunnel behind.
 
 An event stream a client holds open (`GET /mcp`, `GET /sessions/{id}/events`) never ends by itself, so a stop with
 one open always waits the 5 seconds. The log then shows uvicorn's
@@ -1117,11 +1119,13 @@ in `CancelledError`.
 If you start uvicorn yourself (your own image or command, a process manager), give it the limit too, in seconds and
 well under what your supervisor waits before it kills the process, `--lifespan on`, and `--workers 1`:
 `uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1 --timeout-graceful-shutdown 5 --lifespan on`.
-Run one uvicorn worker per approval store. Without the limit
-uvicorn waits for every open stream, so the cleanup runs only once each stream's client has gone, and never where
-the supervisor kills the process first. Without `--lifespan on` a start that fails before the app's startup runs (a
-malformed `CONTROLLER_ALLOWED_HOSTS`, which the Host check refuses when the app is built) reads to uvicorn as an app
-with no lifespan: it serves, the startup never runs, and every request gets a 500. With it uvicorn exits.
+Run one controller process per approval store: a start locks `.approval-store.lock` in `APPROVAL_ROOT` (and, with
+`STATE_DB_PATH` set, `<database file>.approval-store.lock` beside it), and a second process on the same store waits
+up to 30 seconds for it, then refuses to start. Leave the lock files in place. Without the limit uvicorn waits for
+every open stream, so the cleanup runs only once each stream's client has gone, and never where the supervisor kills
+the process first. Without `--lifespan on` a start that fails before the app's startup runs (a malformed
+`CONTROLLER_ALLOWED_HOSTS`, which the Host check refuses when the app is built) reads to uvicorn as an app with no
+lifespan: it serves, the startup never runs, and every request gets a 500. With it uvicorn exits.
 
 ## What ALLOWED_HOSTS refuses, and what it does not
 
@@ -1666,6 +1670,19 @@ If a workflow types real credentials into a page, scrubbing does not protect the
   `CONTROLLER_ALLOWED_HOSTS`, `ALLOWED_HOSTS` (not empty, not `*`), rate limiting
 - if using `*_AUTH_MODE=cli` or `host_bridge`, verify the expected auth files or socket actually exist
 
+### The controller will not start: the approval store
+
+- one controller process serves an approval store; another controller or a second uvicorn worker holds its lock
+  (`.approval-store.lock` in `APPROVAL_ROOT`, and `<database file>.approval-store.lock` beside `STATE_DB_PATH`)
+- a start waits up to 30 seconds for the lock, then stops with "the approval store is in use"; a new process started
+  while the old one shuts down starts if the old one exits within those 30 seconds
+- stop the other controller, or run uvicorn with `--workers 1`, as the image does; with `WEB_CONCURRENCY` above 1
+  the start logs a warning, since a uvicorn command line without `--workers` starts that many workers
+- a lock file the controller cannot make stops the start, naming its directory and setting: put `APPROVAL_ROOT`
+  and `STATE_DB_PATH` where the controller's user can write
+- `APPROVAL_ROOT`, or the directory of `STATE_DB_PATH`, inside `ARTIFACT_ROOT`, `UPLOAD_ROOT` or `AUTH_ROOT` stops
+  the start too: the cleanup sweep removes aged files from those roots, so keep the approval store outside them
+
 ### Actions fail after redirects or external handoffs
 
 - update `ALLOWED_HOSTS` to include the real target domains involved in login, redirects, uploads, and downloads
@@ -1857,7 +1874,7 @@ Back up at least:
 - `/data/witness/`, whole: the chains with their `*.anchor.json` files, `.anchors-migrated` and `keys/` (since 1.11.2 a chain restored without its anchor fails verification, and receipts verify only against the key that signed them)
 - `/data/crons/` if you use cron jobs
 - `/data/share/` if a share link revoked before the copy must stay revoked after a restore (a link lives 24 hours at most)
-- `/data/approvals/` if pending approvals and operators' rejections should survive a restore, whole, with its `.tool-call-digest.key` (a glob such as `approvals/*` leaves a dot file out): approvals for tool calls are matched under that key, also when `/data/db/` holds the records, and restored without it they are refused and asked for again, and an operator's rejection of a tool call no longer stops an agent's own approval of the same call under `AUTONOMOUS_APPROVALS` (each start then logs a warning with how many pending or approved approvals are kept under the lost key, if there are any, and another with how many operator rejections are, if there are any); a copy taken between an approve and its claim brings that approval back as `approved` until it expires (`APPROVAL_TTL_MINUTES` after the approve), so after restoring one, reject any whose action already ran
+- `/data/approvals/` if pending approvals, operators' rejections and the agent pause should survive a restore, whole, with its `.tool-call-digest.key` and `.agent-pause.state` (a glob such as `approvals/*` leaves a dot file out): approvals for tool calls are matched under that key, also when `/data/db/` holds the records, and restored without it they are refused and asked for again, and an operator's rejection of a tool call in controller scope stops an agent's own approval of the same call under `AUTONOMOUS_APPROVALS` only while the agent pause holds it (each start then logs a warning with how many pending or approved approvals are kept under the lost key, if there are any, and another with how many operator rejections in controller scope are, if there are any); a copy taken between an approve and its claim brings that approval back as `approved` until it expires (`APPROVAL_TTL_MINUTES` after the approve), so after restoring one, reject any whose action already ran
 
 ## Cleanup
 
