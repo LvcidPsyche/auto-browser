@@ -12,10 +12,11 @@ from unittest import mock
 from unittest.mock import AsyncMock
 
 from app.action_errors import BrowserActionError
+from app.approval_backends import FileApprovalStore
 from app.approvals import ApprovalRequiredError, ApprovalStore, held_for_execution, refused_before_effect
 from app.browser_manager import BrowserManager, BrowserSession
 from app.config import Settings
-from app.models import BrowserActionDecision
+from app.models import ApprovalRecord, BrowserActionDecision
 from app.utils import UTC, utc_now
 
 # How long the other call is given to approve and spend while the cancelled approve's write waits.
@@ -238,6 +239,33 @@ class ApprovalQueueTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(approved.id, approval.id)
+
+
+class FileApprovalStoreIdTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_record_answers_only_to_the_id_it_holds(self) -> None:
+        with tempfile.TemporaryDirectory() as tempdir:
+            store = FileApprovalStore(Path(tempdir))
+            await store.upsert(
+                ApprovalRecord(
+                    id="abcdef012345",
+                    session_id="session-1",
+                    kind="payment",
+                    status="pending",
+                    created_at="2026-01-01T00:00:00Z",
+                    updated_at="2026-01-01T00:00:00Z",
+                    reason="pay",
+                    action=BrowserActionDecision(action="click", reason="pay", selector="#pay"),
+                )
+            )
+            stored = Path(tempdir) / "abcdef012345.json"
+            stored.with_name("0123456789ab.json").write_bytes(stored.read_bytes())
+
+            self.assertEqual((await store.get("abcdef012345")).id, "abcdef012345")
+            for approval_id in ("0123456789ab", "000000000000"):
+                with self.subTest(approval_id=approval_id):
+                    with self.assertRaises(KeyError) as missing:
+                        await store.get(approval_id)
+                    self.assertIs(type(missing.exception), KeyError)
 
 
 class ApprovalStoreSQLiteTests(unittest.IsolatedAsyncioTestCase):

@@ -263,6 +263,9 @@ class FileApprovalStore:
         approval = _valid_record(approval_id, path.read_text(encoding="utf-8"))
         if approval is None:
             raise UnreadableRecord(approval_id)
+        if approval.id != approval_id:
+            # A record answers only to the id it holds.
+            raise KeyError(approval_id)
         return approval
 
     def _write_sync(self, approval: ApprovalRecord) -> None:
