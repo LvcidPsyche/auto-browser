@@ -88,6 +88,13 @@ async def approval_store_held(root: str, db_path: str | None) -> AsyncIterator[N
             _in_use.difference_update(used)
 
 
+def _cannot_open(path: Path, setting: str, exc: OSError) -> RuntimeError:
+    return RuntimeError(
+        f"the approval store's lock file {path} ({setting}) cannot be made or opened: {error_text(exc)}. The "
+        f"controller writes in {path.parent}: {setting} goes in a directory the controller's user can write in"
+    )
+
+
 def _identity(path: Path, setting: str) -> _Identity:
     """The identity of the lock file at ``path``, made if need be."""
     try:
@@ -95,6 +102,8 @@ def _identity(path: Path, setting: str) -> _Identity:
     except FileNotFoundError:
         _opened(path, setting).close()
         status = os.stat(path)
+    except (NotADirectoryError, PermissionError) as exc:
+        raise _cannot_open(path, setting, exc) from exc
     return (status.st_dev, status.st_ino) if status.st_ino else path
 
 
@@ -113,10 +122,7 @@ def _opened(path: Path, setting: str) -> IO[bytes]:
         path.parent.mkdir(parents=True, exist_ok=True)
         descriptor = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), PRIVATE_FILE_MODE)
     except OSError as exc:
-        raise RuntimeError(
-            f"the approval store's lock file {path} ({setting}) cannot be made or opened: {error_text(exc)}. The "
-            f"controller writes in {path.parent}: {setting} goes in a directory the controller's user can write in"
-        ) from exc
+        raise _cannot_open(path, setting, exc) from exc
     return os.fdopen(descriptor, "r+b")
 
 
