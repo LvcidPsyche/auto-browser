@@ -2317,8 +2317,8 @@ class BrowserActionService:
         no, the typing stops there, and this answers False. One budget for the whole text: the TOTP autofill, which
         checks its host before each digit, gave each digit a budget of its own by typing it in a call of its own."""
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + HUMAN_TYPING_BUDGET_SECONDS
         if not self.human_like_input:
+            deadline = loop.time() + HUMAN_TYPING_BUDGET_SECONDS
             for index, char in enumerate(text):
                 if loop.time() >= deadline:
                     return await self._insert_rest(page, text[index:], deadline, keeps_on)
@@ -2343,6 +2343,7 @@ class BrowserActionService:
         # rest is inserted as plain text, with each newline or carriage return in it still pressed as Enter
         # (_insert_rest), all within one shared cutoff.
         scale = min(1.0, HUMAN_TYPING_BUDGET_SECONDS * 1000 / max(sum(delays_ms), 1))
+        deadline = loop.time() + HUMAN_TYPING_BUDGET_SECONDS
         for index, (char, delay_ms) in enumerate(zip(text, delays_ms)):
             if loop.time() >= deadline:
                 return await self._insert_rest(page, text[index:], deadline, keeps_on)

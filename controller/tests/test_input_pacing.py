@@ -41,7 +41,9 @@ def _direct_settings(**overrides: object) -> SimpleNamespace:
 
 class InputPacingSettingsTests(unittest.TestCase):
     def test_human_like_input_defaults_true_and_parses_false(self) -> None:
-        self.assertTrue(Settings(_env_file=None).human_like_input)
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("HUMAN_LIKE_INPUT", None)
+            self.assertTrue(Settings(_env_file=None).human_like_input)
         with patch.dict(os.environ, {"HUMAN_LIKE_INPUT": "false"}, clear=False):
             self.assertFalse(Settings(_env_file=None).human_like_input)
 
@@ -167,6 +169,7 @@ class DirectInputModeTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(actions_module, "random", _NoRandom()),
             patch.object(element_actions_module, "random", _NoRandom()),
+            patch.object(drag_module, "random", _NoRandom(), create=True),
             patch.object(actions_module.asyncio, "sleep", side_effect=record_sleep),
             patch.object(element_actions_module.asyncio, "sleep", side_effect=record_sleep),
         ):

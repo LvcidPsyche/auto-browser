@@ -69,7 +69,8 @@ class ElementActions:
             rect = None  # covered, disabled or hidden: focus it without clicking anything
         if rect is not None:
             await self._press_on(session, element, rect)
-            await asyncio.sleep(0.05 + random.random() * 0.1 if self._actions.human_like_input else 0.05)
+            human_like = getattr(self._actions, "human_like_input", True)
+            await asyncio.sleep(0.05 + random.random() * 0.1 if human_like else 0.05)
         if await element.has_focus():
             return
         await element.focus()
@@ -90,7 +91,8 @@ class ElementActions:
         self, session: "BrowserSession", element: ElementTarget, rect: dict[str, float]
     ) -> dict[str, Any] | None:
         """Move into the pointer rect, pause, and press only if nothing covers the element there; returns the cover."""
-        x, y = _jittered(rect) if self._actions.human_like_input else centre(rect)
+        human_like = getattr(self._actions, "human_like_input", True)
+        x, y = _jittered(rect) if human_like else centre(rect)
         await self._actions.move_mouse_human_like(session, x, y)
         await self._actions.pause_before_press()
         cover = await element.cover_at(x, y)
