@@ -2,8 +2,8 @@
 """Adapt Auto Browser run artifacts into the external verifier evidence lanes.
 
 First adapter pass for issue #40: map a saved ``AgentRunResult`` (see
-``controller/app/models.py``) into the fields required by the CUAVerifier and
-Online-Mind2Web Stage 1 lanes. The adapter is pure and dict-based so it can run
+``controller/app/models.py``) into the fields required by the CUAVerifier Stage 1
+lane. The adapter is pure and dict-based so it can run
 over serialized result JSON without importing the controller.
 
 It NEVER produces a score: ``verifier_result`` is left ``None`` and every record
@@ -25,14 +25,6 @@ from typing import Any
 # Fields each lane needs from an Auto Browser run. Surfacing these is the
 # "identify the trace/result fields" deliverable.
 REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
-    "online_mind2web": (
-        "provider",
-        "workflow_profile",
-        "auth_profile",
-        "final_url",
-        "action_sequence",
-        "verifier_result",
-    ),
     "cuaverifier": (
         "task_goal",
         "provider",
@@ -71,28 +63,6 @@ def _action_sequence(run: dict[str, Any]) -> list[dict[str, Any]]:
     return sequence
 
 
-def _auth_profile_name(final: dict[str, Any]) -> Any:
-    auth_state = final.get("auth_state")
-    if isinstance(auth_state, dict) and auth_state.get("profile_name") is not None:
-        return auth_state.get("profile_name")
-    return final.get("auth_profile")
-
-
-def to_mind2web_result(run: dict[str, Any]) -> dict[str, Any]:
-    final = _final_session(run)
-    return {
-        "lane": "online-mind2web-stage1",
-        "scored": False,
-        "provider": run.get("provider"),
-        "workflow_profile": run.get("workflow_profile"),
-        "auth_profile": _auth_profile_name(final),
-        "final_url": _final_url(run),
-        "action_sequence": _action_sequence(run),
-        # Produced by the external verifier; pending until the lane is pinned.
-        "verifier_result": None,
-    }
-
-
 def to_cuaverifier_input(run: dict[str, Any]) -> dict[str, Any]:
     final = _final_session(run)
     return {
@@ -115,9 +85,8 @@ def to_cuaverifier_input(run: dict[str, Any]) -> dict[str, Any]:
 
 
 def adapt(run: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Map one run into both verifier lanes."""
+    """Map one run into the configured verifier lane(s)."""
     return {
-        "online_mind2web": to_mind2web_result(run),
         "cuaverifier": to_cuaverifier_input(run),
     }
 

@@ -102,7 +102,6 @@ async def test_a_megabyte_title_is_capped_in_a_saved_auth_profiles_metadata(tmp_
         return {"path": str(destination), "encrypted": False}
 
     manager.auth_state.write_storage_state = AsyncMock(side_effect=write_empty_state)
-    auth_profiles.current_platform = lambda _session: "test"
 
     saved = await auth_profiles.save_for_session(session, "p1")
 

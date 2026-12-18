@@ -1,14 +1,13 @@
 # Verifier lane adapters
 
 First adapter pass (issue #40) mapping Auto Browser run artifacts into the
-external evidence lanes under `benchmarks/cuaverifier/` and
-`benchmarks/online_mind2web/`.
+external evidence lane under `benchmarks/cuaverifier/`.
 
 `verifier_adapter.py` is pure and dict-based: it consumes a serialized
 [`AgentRunResult`](../../controller/app/models.py) and emits one record per lane.
 It **never scores** — `verifier_result` is always `None` and every record is
-`"scored": false`. Both lanes stay `tracked-not-scored` until their upstream
-revision and deterministic subset are pinned (see each lane's manifest
+`"scored": false`. This lane stays `tracked-not-scored` until its upstream
+revision and deterministic subset are pinned (see the lane's manifest
 `required_before_scoring`).
 
 ## Field mapping
@@ -20,8 +19,6 @@ Source is `AgentRunResult` (`provider`, `model`, `goal`, `workflow_profile`,
 | Lane field | Source |
 |------------|--------|
 | `provider` | `run.provider` |
-| `workflow_profile` | `run.workflow_profile` |
-| `auth_profile` | `run.final_session.auth_profile` |
 | `final_url` | `run.final_session.current_url` |
 | `action_sequence` | per step: `step.decision.{action,element_id,url,risk_category}` + `step.status` |
 | `task_goal` (cuaverifier) | `run.goal` |
@@ -47,5 +44,5 @@ Or programmatically:
 ```python
 from verifier_adapter import adapt
 
-records = adapt(run_result_dict)  # {"online_mind2web": {...}, "cuaverifier": {...}}
+records = adapt(run_result_dict)  # {"cuaverifier": {...}}
 ```

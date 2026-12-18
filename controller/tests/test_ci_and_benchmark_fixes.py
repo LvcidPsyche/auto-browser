@@ -102,24 +102,6 @@ class StaleInstalledPlaywrightPinTests(unittest.TestCase):
 
 
 class BenchmarkAndEvalBugTests(unittest.TestCase):
-    def test_verifier_adapter_reads_nested_auth_state_profile_name(self) -> None:
-        try:
-            import verifier_adapter
-        except ModuleNotFoundError as exc:
-            self.skipTest(f"verifier_adapter unavailable: {exc}")
-
-        run = {
-            "provider": "openai",
-            "workflow_profile": "governed",
-            "steps": [],
-            "final_session": {
-                "current_url": "https://shop.example/orders",
-                "auth_state": {"profile_name": "shopper-live", "encrypted": True},
-            },
-        }
-        adapted = verifier_adapter.to_mind2web_result(run)
-        self.assertEqual(adapted["auth_profile"], "shopper-live")
-
     def test_webarena_stage0_uses_real_trace_route_and_never_claims_false_success(self) -> None:
         try:
             import run_stage0
