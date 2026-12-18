@@ -107,12 +107,12 @@ def create_operations_router(
             return await manager.list_approvals(status=status, session_id=session_id)
 
     # An admin reads and lifts the agent pause. Before /approvals/{approval_id}, which would otherwise take the GET.
-    @router.get("/approvals/agent-pause")
+    @router.get("/approvals/agent-pause", dependencies=ADMIN_ONLY)
     async def get_agent_pause() -> dict[str, Any]:
         with typed_route_errors(logger, "agent pause read failed", refusal=ADMIN_REFUSAL):
             return await manager.agent_pause()
 
-    @router.post("/approvals/agent-pause/lift")
+    @router.post("/approvals/agent-pause/lift", dependencies=ADMIN_ONLY)
     async def lift_agent_pause(payload: ApprovalDecisionRequest) -> dict[str, Any]:
         with typed_route_errors(logger, "agent pause lift failed", refusal=ADMIN_REFUSAL):
             try:

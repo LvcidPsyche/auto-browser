@@ -7,8 +7,8 @@ not one of them), the mesh peer list, and the agent pause's read and lift. API_A
 exactly. Nothing else proves an operator: not the shared API_BEARER_TOKEN, whatever its operator header says, and
 not the system, whose housekeeping calls the services themselves. Unset, every credential passes, as before.
 
-One check for REST and MCP: the routes' dependency (routes/_utils.require_admin) and the tool handlers that reach
-the same operations (tool_gateway) both call require_admin_operator.
+One check for REST and MCP: require_admin_operator, called by the routes' dependency (routes/_utils.require_admin),
+the agent pause's service (browser/services/approvals.py) and the tool handlers of those operations (tool_gateway).
 """
 
 from __future__ import annotations

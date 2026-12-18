@@ -212,12 +212,11 @@ class ApprovalStore:
         self._retention_waits_for_sqlite = False
         # Keyed per process, so a stored digest cannot be brute-forced offline.
         # An approval for sensitive text therefore only works in the process
-        # that created it: not after a restart, and not in another uvicorn
-        # worker or replica. The action asks again rather than matching an
-        # unverifiable record.
+        # that created it, and not after a restart. The action asks again
+        # rather than matching an unverifiable record.
         self._sensitive_text_key = secrets.token_bytes(32)
         # The digests under that key of the records this process writes (_keep_own_digest), which alone it can tell a
-        # text by: one kept under another key, an earlier start's or another worker's, cannot be
+        # text by: one kept under another key, an earlier start's, cannot be
         # (_text_kept_under_another_key). One per text written; each retention pass, where records leave the store,
         # keeps only those a record still holds.
         self._own_text_digests: set[str] = set()
@@ -234,8 +233,8 @@ class ApprovalStore:
         # nobody decides does not sit in memory until the process restarts.
         self._sensitive_texts: dict[str, tuple[str, float]] = {}
         # The live claims, by approval id, so an operator's reject can reach one
-        # whose action has not started. In memory: a reject sent to another
-        # worker or replica than the one running the action is refused as before.
+        # whose action has not started. In memory, in the one process that serves
+        # the store (approval_store_lock.py).
         self._claims: dict[str, ExecutionHold] = {}
         # The agent pause, as AGENT_PAUSE_FILE holds it: read at a start, and changed under the lock (_agent_paused).
         self._pause = _NO_PAUSE
@@ -324,11 +323,11 @@ class ApprovalStore:
 
         What holds within one process: writes under the lock run one at a time, in order (_persist), and one whose
         SQLite half fails puts the file record back (_write), so a file record that differs is a write SQLite
-        missed, or one cut off between the two. What does not: records stored by 1.11.1,
-        several workers sharing the store (the lock is per process), and a restored backup can leave a file
+        missed, or one cut off between the two. What does not: records stored by 1.11.1, or by several workers
+        sharing the store before 1.19.2 (approval_store_lock.py), and a restored backup can leave a file
         record that differs without being the latest word. So SQLite's executed record stays over a file record
         of another status whatever its time: a later one is a give-back SQLite never took (cut off by a crash,
-        a write whose put-back failed too, several workers), and losing it leaves the approval spent, and the
+        a write whose put-back failed too, two workers before 1.19.2), and losing it leaves the approval spent, and the
         agent asks again. SQLite's rejected record stays over one not updated after it, and an approve after
         the reject, later than it (made while SQLite was unavailable), is caught up. A record SQLite keeps is
         written over the file's, so the two agree for a later start whose SQLite fails. The rule errs toward
@@ -1189,10 +1188,9 @@ class ApprovalStore:
         call after the next good start, whose retention removed it. A record's action never changes once it is made
         (a decision, a claim and a give-back change its status alone), so the action the store holds is written back,
         whatever it is: plain, to be keyed under the file's key by the next good start, as a record nothing wrote; or
-        keyed under that key already, by a good process over the same store between this read and this write. In
-        this process a plain one matches as before, both sides keyed in memory; one keyed under the file's key
-        matches only in a process that holds that key. A record the store does not hold yet (one asked for in this
-        process) is kept under this process's key.
+        keyed under that key by an earlier good start. In this process a plain one matches as before, both sides
+        keyed in memory; one keyed under the file's key matches only in a process that holds that key. A record the
+        store does not hold yet (one asked for in this process) is kept under this process's key.
         """
         if not self._keyed_by_this_process_alone or approval.action.action != "request_human_takeover":
             return approval
@@ -1411,7 +1409,7 @@ class ApprovalStore:
 
     def _text_kept_under_another_key(self, record: ApprovalRecord) -> bool:
         """Whether ``record`` keeps its text as a digest made under another key than this process's
-        (_sensitive_text_key): an earlier start's, or another worker's. Which text it was made of cannot be told."""
+        (_sensitive_text_key): an earlier start's. Which text it was made of cannot be told."""
         digest = self._stored_text_digest(record)
         return digest is not None and digest not in self._own_text_digests
 
@@ -1498,7 +1496,7 @@ class ApprovalStore:
         if text is None:
             raise PermissionError(
                 f"approval {approval.id} is for sensitive text, which this controller process no longer holds "
-                "(restarted, another worker, or older than 24 hours); run the action again to request a new approval"
+                "(restarted, or older than 24 hours); run the action again to request a new approval"
             )
         return action.model_copy(update={"text": text})
 

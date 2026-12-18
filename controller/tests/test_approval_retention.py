@@ -563,12 +563,11 @@ class RetentionTests(RetentionBase):
     async def test_a_record_another_start_keys_between_a_decisions_read_and_its_write_keeps_the_files_key(
         self,
     ) -> None:
-        # Two processes over one APPROVAL_ROOT: this one keys alone, and a start that can read the key file rewrites a
-        # record stored before 1.18.0 under the file's key between this one's read of it and its write. The write
-        # compared with what the store held then, keyed, and put this process's own keyed text over the rewrite: no
-        # later start holds that key, so the operator's rejection made here no longer refused the agent's own
-        # approval of the call after the next good start. A record's action never changes once it is made, so the
-        # write takes the text the store holds, whatever it is.
+        # A store that keys alone decides on a record stored before 1.18.0, and the test runs a good start between
+        # the decision's read of the record and its write (a_good_start_between), so the store holds the record keyed
+        # under the file's key when the write lands. A record's action does not change once it is made, so the write
+        # takes the text the store holds, and after the next good start the operator's rejection made here refuses
+        # the agent's own approval of the call.
         for sqlite in (True, False):
             with self.subTest(sqlite=sqlite):
                 self.root = Path(self.tmp.name) / f"approvals-race-{sqlite}"
