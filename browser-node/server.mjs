@@ -53,7 +53,6 @@ const chromiumArgs = [
   "--disable-gpu",
   "--disable-software-rasterizer",
   "--disable-background-networking",
-  "--disable-blink-features=AutomationControlled",
   "--no-first-run",
   "--no-default-browser-check",
   "--lang=en-US,en",

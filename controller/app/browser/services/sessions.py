@@ -22,7 +22,7 @@ from ...action_errors import (
 from ...action_records import wait_for_pending_record
 from ...approval_execution import tool_call_effect_started
 from ...auth_policy import has_named_credentials
-from ...browser_scripts import apply_stealth, cap_title
+from ...browser_scripts import cap_title
 from ...models import SessionRecord, SessionStatus
 from ...session_ownership import may_use
 from ...utils import UTC, error_text, error_text_for_log, quoted_for_log, run_to_completion, utc_now
@@ -618,10 +618,8 @@ class BrowserSessionService(SessionCreation):
             await manager.request_gates.attach(headed_browser, attach_mode=False)
             gate = await manager.request_gates.require(headed_browser)
             context = await headed_browser.new_context(**context_kwargs)
-            # On the context, as in create_session: every tab and popup needs both.
+            # On the context, as in create_session: every tab and popup inherits the timeout.
             context.set_default_timeout(manager.settings.action_timeout_ms)
-            if manager.settings.stealth_enabled:
-                await apply_stealth(context)
             page = await context.new_page()
             gate_context_id = await gate.register_context(context, page) if gate is not None else None
             if gate is not None:

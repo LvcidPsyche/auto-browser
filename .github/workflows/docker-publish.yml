@@ -10,6 +10,7 @@ on:
     paths:
       - "browser-node/**"
       - "controller/**"
+      - "scripts/check_shipped_presentation.py"
       - ".github/workflows/docker-publish.yml"
   workflow_dispatch:
 
@@ -43,6 +44,20 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check shipped files for browser presentation overrides
+        run: |
+          if [ "${{ matrix.name }}" = "controller" ]; then
+            python3 scripts/check_shipped_presentation.py controller/app controller/entrypoint.sh
+          else
+            python3 scripts/check_shipped_presentation.py \
+              browser-node/entrypoint.sh \
+              browser-node/server.mjs \
+              browser-node/sandbox.mjs \
+              browser-node/sandbox-report.mjs \
+              browser-node/novnc_origin.py \
+              browser-node/policies/auto-browser.json
+          fi
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -117,6 +132,20 @@ jobs:
                 exit 1
               fi
             done
+          fi
+
+      - name: Check shipped files for browser presentation overrides
+        run: |
+          if [ "${{ matrix.name }}" = "controller" ]; then
+            python3 scripts/check_shipped_presentation.py controller/app controller/entrypoint.sh
+          else
+            python3 scripts/check_shipped_presentation.py \
+              browser-node/entrypoint.sh \
+              browser-node/server.mjs \
+              browser-node/sandbox.mjs \
+              browser-node/sandbox-report.mjs \
+              browser-node/novnc_origin.py \
+              browser-node/policies/auto-browser.json
           fi
 
       - name: Set up Docker Buildx

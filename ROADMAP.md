@@ -22,7 +22,7 @@ This is the near-term direction for Auto Browser.
 - CDP connect mode — attach to an existing Chrome
 - Network inspector — request/response capture with PII scrubbing
 - PII scrubbing layer — pixel redaction, console, network (20 pattern classes)
-- Proxy partitioning — named proxy personas for per-agent IPs
+- Proxy personas — named egress proxies an administrator set up, chosen per session
 - Shadow browsing — flip headless → headed for live debugging
 - Session forking — clone auth state into a new branch session
 - Playwright script export — session replay as runnable .py

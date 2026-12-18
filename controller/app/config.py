@@ -2,8 +2,6 @@ import logging
 import math
 import os
 import posixpath
-import random
-import re
 import string
 from functools import lru_cache
 from pathlib import PurePosixPath
@@ -15,18 +13,15 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .browser_sandbox import SECCOMP_PROFILE_PATH
 from .session_share import SHARE_TOKEN_MAX_TTL_SECONDS
-from .stealth.fingerprint import CHROME_UA_POOL
-from .utils import error_text
+from .utils import error_text, quoted_for_log
 
 logger = logging.getLogger(__name__)
 
 # The one place the Anthropic API base is written. It ends in /v1: every caller appends "/messages".
 ANTHROPIC_DEFAULT_BASE_URL = "https://api.anthropic.com/v1"
 
-# USER_AGENT_POOL separates its entries with "|" or newlines. Not commas: every Chrome UA contains
-# "(KHTML, like Gecko)", so a comma split handed contexts half a UA.
-USER_AGENT_POOL_SEPARATOR = "|"
-_USER_AGENT_POOL_SPLIT = re.compile(r"[|\r\n]")
+# Legacy boolean true spellings accepted by Pydantic's bool parser for retired boolean settings.
+_RETIRED_TRUE_VALUES = frozenset({"1", "on", "t", "true", "y", "yes"})
 
 # The largest MESH_TIMESTAMP_WINDOW, in seconds. A nonce is kept for up to two windows, so at the default request rate
 # limit one address can hold about four times the window in seconds of them: about 1,000 here, one peer's share of the
@@ -426,14 +421,18 @@ class Settings(BaseSettings):
     human_typing_min_delay_ms: int = Field(40, alias="HUMAN_TYPING_MIN_DELAY_MS")
     human_typing_max_delay_ms: int = Field(130, alias="HUMAN_TYPING_MAX_DELAY_MS")
 
-    # Stealth / anti-bot
-    stealth_enabled: bool = Field(False, alias="STEALTH_ENABLED")
-    stealth_profile: Literal["off", "light", "aggressive"] = Field("off", alias="STEALTH_PROFILE")
-    # Defaults to the single authoritative pool in stealth.fingerprint so the
-    # context-level UA and the fingerprint layer cannot drift apart.
-    user_agent_pool: str = Field(
-        USER_AGENT_POOL_SEPARATOR.join(CHROME_UA_POOL),
-        alias="USER_AGENT_POOL",
+    # Retired settings kept as raw unaliased fields only so startup validation can diagnose them.
+    stealth_enabled: str | None = Field(
+        None,
+        validation_alias=AliasChoices("STEALTH_ENABLED", "stealth_enabled"),
+    )
+    stealth_profile: str | None = Field(
+        None,
+        validation_alias=AliasChoices("STEALTH_PROFILE", "stealth_profile"),
+    )
+    user_agent_pool: str | None = Field(
+        None,
+        validation_alias=AliasChoices("USER_AGENT_POOL", "user_agent_pool"),
     )
 
     # Approval webhooks — notified each time a call is held for a pending approval, not when one is decided
@@ -561,6 +560,40 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return value.strip() or None
         return value
+
+    @field_validator("stealth_enabled", "stealth_profile", "user_agent_pool", mode="before")
+    @classmethod
+    def _validate_retired_settings(cls, value: object, info: ValidationInfo) -> None:
+        if value is None:
+            return None
+        field_name = info.field_name or ""
+        env_name = field_name.upper()
+        if isinstance(value, bool):
+            if field_name == "stealth_enabled" and value:
+                raise ValueError(
+                    "STEALTH_ENABLED has been removed and can no longer be enabled; "
+                    "remove STEALTH_ENABLED from your environment or .env file."
+                )
+            logger.warning(
+                "%s=%s is ignored because this setting has been removed; remove it from your environment or .env file",
+                env_name,
+                quoted_for_log(value),
+            )
+            return None
+        text = str(value).strip()
+        if not text:
+            return None
+        if field_name == "stealth_enabled" and text.lower() in _RETIRED_TRUE_VALUES:
+            raise ValueError(
+                "STEALTH_ENABLED has been removed and can no longer be enabled; "
+                "remove STEALTH_ENABLED from your environment or .env file."
+            )
+        logger.warning(
+            "%s=%s is ignored because this setting has been removed; remove it from your environment or .env file",
+            env_name,
+            quoted_for_log(value),
+        )
+        return None
 
     @field_validator("*")
     @classmethod
@@ -765,11 +798,6 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.environment_name == "production"
-
-    @property
-    def random_user_agent(self) -> str:
-        agents = [a.strip() for a in _USER_AGENT_POOL_SPLIT.split(self.user_agent_pool) if a.strip()]
-        return random.choice(agents) if agents else ""
 
 
 @lru_cache(maxsize=1)

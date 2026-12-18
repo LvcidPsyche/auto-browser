@@ -351,4 +351,6 @@ for closed in "${SESSION_ID}" "${B_SESSION_ID}"; do
 done
 echo "session dirs removed after close (profile and downloads included)"
 
+API_PORT="${API_PORT_VALUE}" python3 -I "${ROOT_DIR}/scripts/smoke_automation_signal.py"
+
 echo "isolated session smoke test passed"

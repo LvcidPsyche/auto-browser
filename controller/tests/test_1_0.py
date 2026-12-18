@@ -2,8 +2,7 @@
 tests — auto-browser 1.0 test suite.
 
 Covers: mesh (identity, peers, policy, transport, delegation),
-        stealth (humanizer, fingerprint), network inspector,
-        cdp passthrough.
+        network inspector, cdp passthrough.
 
 Run with: pytest tests/test_1_0.py -v
 """
@@ -421,72 +420,6 @@ class TestMeshDelegation:
 
         with pytest.raises(DelegationRejected, match="recipient"):
             await mgr.receive_inbound(env)
-
-
-# ===========================================================================
-# Stealth — Humanizer
-# ===========================================================================
-
-
-class TestStealth:
-    def test_profile_off_is_none(self):
-        from app.stealth.humanizer import PROFILES
-
-        assert PROFILES["off"] is None
-
-    def test_profile_light_is_human_profile(self):
-        from app.stealth.humanizer import PROFILES, HumanProfile
-
-        assert isinstance(PROFILES["light"], HumanProfile)
-
-    def test_humanizer_inactive_when_off(self):
-        from app.stealth.humanizer import Humanizer
-
-        h = Humanizer("off")
-        assert not h.active
-
-    def test_humanizer_active_when_light(self):
-        from app.stealth.humanizer import Humanizer
-
-        h = Humanizer("light")
-        assert h.active
-
-    def test_bezier_points_count(self):
-        from app.stealth.humanizer import _bezier_points
-
-        pts = _bezier_points(0, 0, 100, 100, steps=20, jitter=5)
-        assert len(pts) == 21  # steps + 1
-
-    def test_bezier_starts_and_ends_near_target(self):
-        from app.stealth.humanizer import _bezier_points
-
-        pts = _bezier_points(0.0, 0.0, 100.0, 100.0, steps=30, jitter=0)
-        # With zero jitter, start and end should be exact
-        assert abs(pts[0][0]) < 1.0
-        assert abs(pts[-1][0] - 100.0) < 1.0
-
-    def test_fingerprint_stable_within_session(self):
-        from app.stealth.fingerprint import FingerprintConfig
-
-        c1 = FingerprintConfig("session-abc", "light")
-        c2 = FingerprintConfig("session-abc", "light")
-        assert c1.user_agent == c2.user_agent
-        assert c1.canvas_noise_seed == c2.canvas_noise_seed
-
-    def test_fingerprint_differs_across_sessions(self):
-        from app.stealth.fingerprint import FingerprintConfig
-
-        configs = [FingerprintConfig(f"session-{i}", "light") for i in range(10)]
-        ua_set = {c.user_agent for c in configs}
-        assert len(ua_set) > 1  # should vary
-
-    def test_init_script_contains_webdriver_mask(self):
-        from app.stealth.fingerprint import FingerprintConfig
-
-        c = FingerprintConfig("test-session")
-        script = c.init_script()
-        assert "webdriver" in script
-        assert "navigator" in script
 
 
 # ===========================================================================

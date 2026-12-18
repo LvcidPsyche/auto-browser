@@ -25,7 +25,6 @@ def _settings(root: Path) -> Settings:
         WITNESS_ENABLED=False,
         NETWORK_INSPECTOR_ENABLED=False,
         ENABLE_TRACING=False,
-        STEALTH_ENABLED=False,
         MAX_SESSIONS=2,
     )
 
@@ -51,7 +50,6 @@ class FakeContext:
         self.close = AsyncMock(side_effect=self._closed)
         self.new_page = AsyncMock(return_value=page)
         self.set_default_timeout = unittest.mock.Mock()
-        self.add_init_script = AsyncMock()
         # What the pre-request gate reads from the first page to own the context (app/browser/request_gate.py).
         self.context_id = new_context_id()
         self.new_cdp_session = AsyncMock(side_effect=lambda _page: page_session_for(self.context_id))

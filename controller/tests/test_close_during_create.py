@@ -51,7 +51,6 @@ def _settings(root: Path, *, pre_request_blocking: bool) -> Settings:
         WITNESS_ENABLED=False,
         NETWORK_INSPECTOR_ENABLED=False,
         ENABLE_TRACING=False,
-        STEALTH_ENABLED=False,
         MAX_SESSIONS=2,
         PRE_REQUEST_BLOCKING=pre_request_blocking,
         SESSION_ISOLATION_MODE="docker_ephemeral",

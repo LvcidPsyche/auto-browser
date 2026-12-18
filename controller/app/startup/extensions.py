@@ -297,18 +297,6 @@ async def on_session_created(app, session_id: str, page) -> None:
     except Exception as exc:
         logger.warning("on_session_created: cdp session failed — %s", error_text_for_log(exc))
 
-    try:
-        settings = getattr(app.state, "settings", None)
-        stealth_profile = getattr(settings, "stealth_profile", "off")
-        if getattr(settings, "stealth_enabled", False) and stealth_profile != "off":
-            from app.stealth.fingerprint import FingerprintConfig, apply_fingerprint
-
-            config = FingerprintConfig(session_id, stealth_profile)
-            await apply_fingerprint(page.context, config)
-            logger.debug("on_session_created: stealth profile=%s applied", stealth_profile)
-    except Exception as exc:
-        logger.warning("on_session_created: stealth fingerprint failed — %s", error_text_for_log(exc))
-
 
 def _release_session_state(app, session_id: str) -> None:
     """Drop what on_session_created registered. Shared by close and a failed create."""

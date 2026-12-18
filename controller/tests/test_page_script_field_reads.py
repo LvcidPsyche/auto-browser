@@ -102,9 +102,6 @@ ALLOWED = [
     # removed as setAttribute wrote it.
     ("browser/element_scripts.py", "marker", "return marked.length === 1 && marked[0] === input && input.getAttribute('{PY}') === nonce;", 1),
     ("browser/element_scripts.py", "marker", "})(Element.prototype.getAttribute, Element.prototype.removeAttribute);", 1),
-    # The stealth init script: the names of the plugins it lists and of the permission it is asked, no element's.
-    ("browser_scripts.py", "stealth", "const arr = { length: plugins.length, refresh: () => {}, item: (i) => plugins[i], namedItem: (n) => plugins.find(p => p.name === n) || null };", 1),
-    ("browser_scripts.py", "stealth", "if (params.name === 'notifications') {", 1),
     # The raw CDP element read's inline handlers: the names of a node's attributes that start with `on`.
     ("cdp/passthrough.py", "listeners", "const attrs = el.attributes;", 1),
     ("cdp/passthrough.py", "listeners", "if (attrs[i].name.startsWith('on')) events.push(attrs[i].name.slice(2));", 1),
