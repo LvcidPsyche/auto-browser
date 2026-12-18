@@ -102,16 +102,10 @@ class CheckShippedPresentationTests(unittest.TestCase):
             self.assertEqual(self.checker.main([str(empty_dir)]), 1)
             self.assertEqual(self.checker.main([str(root / "does-not-exist")]), 1)
 
-    def test_shipped_first_party_files_are_clean(self) -> None:
+    def test_shipped_python_first_party_files_are_clean(self) -> None:
         targets = [
             REPO / "controller" / "app",
             REPO / "controller" / "entrypoint.sh",
-            REPO / "browser-node" / "entrypoint.sh",
-            REPO / "browser-node" / "server.mjs",
-            REPO / "browser-node" / "sandbox.mjs",
-            REPO / "browser-node" / "sandbox-report.mjs",
-            REPO / "browser-node" / "novnc_origin.py",
-            REPO / "browser-node" / "policies",
             REPO / "client" / "auto_browser_client",
             REPO / "integrations" / "langchain" / "auto_browser_langchain",
             REPO / "packaging" / "auto-browser-mcp",

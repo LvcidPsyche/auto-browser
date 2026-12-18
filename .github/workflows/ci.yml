@@ -424,6 +424,12 @@ jobs:
         # still be captured and read back by it.
         run: python3 scripts/smoke_download.py
 
+      - name: Verify managed browser automation signal (shared_browser_node)
+        run: |
+          api_port="$(docker compose port controller 8000 | awk -F: 'NF {print $NF}' | tail -n1)"
+          : "${api_port:?controller publishes no host port for the API (8000)}"
+          API_PORT="$api_port" python3 scripts/smoke_automation_signal.py
+
       - name: Check browser-node image files for browser presentation overrides
         run: >-
           docker run --rm --entrypoint python3
@@ -437,12 +443,6 @@ jobs:
           /opt/browser-node/novnc_origin.py
           /etc/chromium/policies/managed/auto-browser.json
           /etc/opt/chrome_for_testing/policies/managed/auto-browser.json
-
-      - name: Verify managed browser automation signal (shared_browser_node)
-        run: |
-          api_port="$(docker compose port controller 8000 | awk -F: 'NF {print $NF}' | tail -n1)"
-          : "${api_port:?controller publishes no host port for the API (8000)}"
-          API_PORT="$api_port" python3 scripts/smoke_automation_signal.py
 
       - name: Check browser-node serves VNC only through noVNC
         # x11vnc listened on TCP 5900, where libvncserver takes a WebSocket from any
