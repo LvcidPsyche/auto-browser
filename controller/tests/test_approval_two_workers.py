@@ -717,7 +717,7 @@ def test_a_shutdown_step_error_does_not_stop_the_steps_after_it(tmp_path):
 
 
 class _PublicLock:
-    """An asyncio.Lock used through ``async with`` and locked() alone."""
+    """An asyncio.Lock used through ``async with`` alone: nothing of its private state."""
 
     def __init__(self) -> None:
         self._inner = asyncio.Lock()
@@ -727,9 +727,6 @@ class _PublicLock:
 
     async def __aexit__(self, *exc_info: object) -> None:
         self._inner.release()
-
-    def locked(self) -> bool:
-        return self._inner.locked()
 
 
 def test_approval_store_enters_its_lock_in_the_counted_context():

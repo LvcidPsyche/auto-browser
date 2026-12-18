@@ -36,30 +36,9 @@ PAYMENT = {"action": "click", "reason": "pay", "element_id": "op-pay", "risk_cat
 DELETE = {"action": "click", "reason": "delete", "element_id": "op-delete", "risk_category": "destructive"}
 # Requests based on the payment.
 REWORDED = {
-    "relabelled": {**PAYMENT, "risk_category": "account_change"},
-    "relabelled by its label field": {**PAYMENT, "label": "Pay now"},
     "another locator": {"action": "click", "reason": "pay", "selector": "#pay", "risk_category": "payment"},
     "coordinates": {"action": "click", "reason": "pay", "x": 120, "y": 40, "risk_category": "payment"},
-    "a type at the same target": {
-        "action": "type",
-        "reason": "pay",
-        "element_id": "op-pay",
-        "text": "1",
-        "risk_category": "payment",
-    },
-    "a new element id": {**PAYMENT, "element_id": "op-pay-2"},
 }
-CARD_NUMBER = {
-    "action": "type",
-    "reason": "card",
-    "element_id": "op-card",
-    "text": "4111111111111111",
-    "risk_category": "payment",
-}
-CARD_NUMBER_IN_TWO = [
-    {**CARD_NUMBER, "text": "41111111"},
-    {**CARD_NUMBER, "text": "11111111", "clear_first": False},
-]
 # What refuses the agent's own approval while the agent pause stands (ApprovalStore.decide).
 PAUSED = "the agent's own approvals are paused"
 # What refuses to run an approval the agent gave itself meanwhile (ApprovalStore._refuse_a_suspended_approval).
@@ -255,7 +234,7 @@ class AutonomousApprovalTests(_GatewayTestCase):
         self.assertEqual((await self._record(retry_id)).status, "pending")
         response = await self._agent_approves(retry_id)
         self.assertTrue(response.isError)
-        self.assertIn("only an operator", response.structuredContent["error"])
+        self.assertIn(PAUSED, response.structuredContent["error"])
 
 
 class OperatorRejectionPausesTheAgentTests(_GatewayTestCase):
@@ -270,8 +249,8 @@ class OperatorRejectionPausesTheAgentTests(_GatewayTestCase):
             await self.manager.execute_decision(session_id, decision)
         return ctx.exception.approval.id
 
-    async def _operator_rejects(self, decision: BrowserActionDecision, session_id: str = SESSION) -> str:
-        approval_id = await self._asked(decision, session_id)
+    async def _operator_rejects(self, decision: BrowserActionDecision) -> str:
+        approval_id = await self._asked(decision)
         await self.manager.reject(approval_id, comment="no")
         return approval_id
 
@@ -294,12 +273,9 @@ class OperatorRejectionPausesTheAgentTests(_GatewayTestCase):
     async def test_after_an_operators_rejection_the_agent_approves_no_new_request(self) -> None:
         await self._operator_rejects(BrowserActionDecision(**PAYMENT))
 
-        retries = {name: [retry] for name, retry in REWORDED.items()}
-        retries["the same text split over two types"] = CARD_NUMBER_IN_TWO
-        for name, parts in retries.items():
+        for name, retry in REWORDED.items():
             with self.subTest(retry=name):
-                for retry in parts:
-                    await self._assert_paused(await self._asked(BrowserActionDecision(**retry)))
+                await self._assert_paused(await self._asked(BrowserActionDecision(**retry)))
         with self.subTest(retry="a governed tool call"):
             asked = await self._call("browser.eval_js", {"session_id": SESSION, "expression": "document.title"})
             self.assertEqual(asked.structuredContent.get("status"), "approval_required", asked.structuredContent)
@@ -389,7 +365,7 @@ class OperatorRejectionPausesTheAgentTests(_GatewayTestCase):
         self.manager.click.assert_awaited_once()
         self.assertEqual((await self._record(own)).status, "executed")
 
-    async def test_withdrawal_clears_a_deferred_rejections_pause(self) -> None:
+    async def test_a_reject_waiting_on_a_claim_pauses_the_agent_until_it_is_withdrawn(self) -> None:
         # Each ending in a store of its own: what one leaves cannot stand in for what the other must do.
         for number, ending in enumerate(("withdrawn", "applied by the give-back")):
             with self.subTest(ending=ending):

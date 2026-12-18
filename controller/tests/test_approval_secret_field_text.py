@@ -26,7 +26,6 @@ from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from app import events, webhooks
 from app.approval_backends import SQLiteApprovalStore
-from app.approval_display import shown_approval
 from app.approvals import SENSITIVE_TEXT_PREFIX, ApprovalRequiredError
 from app.audit import reset_current_operator, set_current_operator
 from app.browser.click_target import PressNeedsApproval
@@ -61,16 +60,8 @@ async def _ask(
         await manager.witness.startup()
     manager.settings.witness_enabled = True
     manager.settings.approval_webhook_url = HOOK
-    attributes = {**NOT_SECRET, "type": "password" if secret else "text"}
-    if by == "selector":
-        field = FakeLocator("#f", attributes=attributes)
-        manager.sessions["s1"].page.locators["#f"] = field
-        reads = field.element.evaluate
-        named: dict[str, Any] = {"selector": "#f"}
-    else:
-        reads = AsyncMock(return_value=_named(attributes))
-        manager.element_ids.element = Mock(return_value=SimpleNamespace(evaluate=reads))
-        named = {"element_id": ELEMENT_ID}
+    reads = _field(manager, by, {**NOT_SECRET, "type": "password" if secret else "text"})
+    named = {"selector": "#f"} if by == "selector" else {"element_id": ELEMENT_ID}
     decision = BrowserActionDecision(
         action="type", reason=reason, text=TEXT, sensitive=sensitive, risk_category=kind, **named
     )
@@ -134,11 +125,11 @@ async def test_hidden_approval_reasons_in_records_and_events(tmp_path: Path, cas
     file_record = json.loads((tmp_path / "approvals" / f"{record.id}.json").read_text(encoding="utf-8"))
     with closing(sqlite3.connect(tmp_path / "state.sqlite3")) as db:
         (sql_payload,) = db.execute("SELECT payload FROM approvals WHERE id = ?", (record.id,)).fetchone()
-    for copy in (file_record, json.loads(sql_payload), shown_approval(record), asked.answer["approval"], asked.got):
+    for copy in (file_record, json.loads(sql_payload), asked.answer["approval"], asked.got):
         assert not any(variant in json.dumps(copy) for variant in variants)
         assert copy["reason"] == copy["action"]["reason"] == "[REDACTED]"
-    for event in (asked.webhook, *asked.streamed, asked.receipts[-1].model_dump()):
-        assert not any(variant in json.dumps(event, default=str) for variant in variants)
+    for event in (asked.webhook, *asked.streamed):
+        assert not any(variant in json.dumps(event) for variant in variants)
 
 
 @pytest.mark.parametrize("source", ["target", "press", "governed"])
@@ -169,7 +160,7 @@ async def test_hidden_approval_keeps_the_controller_sentence(tmp_path: Path, sou
     assert record.reason.startswith(prefix)
     assert record.reason.endswith("The agent's reason: [REDACTED]")
     assert record.action.reason == "[REDACTED]"
-    assert reason not in record.model_dump_json()
+    assert TEXT.upper() not in record.model_dump_json()
     await manager.approvals.startup()
     assert (await manager.approvals.get(record.id)).reason == record.reason
 

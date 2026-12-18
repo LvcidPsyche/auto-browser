@@ -908,19 +908,14 @@ async def test_a_classification_timeout_stops_the_click(
         bounds: list[tuple[int, int, bool]] = []
 
         async def hung_read(page, script, arg=None, *, timeout_ms=None, setup_timeout_ms=None, keep_session=False):
-            if script != CLICK_TARGET_SCRIPT:
-                return await evaluate(page, script, arg, timeout_ms=timeout_ms, setup_timeout_ms=setup_timeout_ms)
-            bounds.append((timeout_ms, setup_timeout_ms, keep_session))
-            if phase == "press" and len(bounds) == 1:
-                return await evaluate(
-                    page,
-                    script,
-                    arg,
-                    timeout_ms=timeout_ms,
-                    setup_timeout_ms=setup_timeout_ms,
-                    keep_session=keep_session,
-                )
-            raise BrowserActionError("The page did not answer", code=PAGE_NOT_RESPONDING, retryable=False)
+            if script == CLICK_TARGET_SCRIPT:
+                bounds.append((timeout_ms, setup_timeout_ms, keep_session))
+                if phase == "target" or len(bounds) > 1:
+                    # What the world raises once a message's deadline passes with no answer (element_world.py).
+                    raise BrowserActionError("The page did not answer", code=PAGE_NOT_RESPONDING, retryable=False)
+            return await evaluate(
+                page, script, arg, timeout_ms=timeout_ms, setup_timeout_ms=setup_timeout_ms, keep_session=keep_session
+            )
 
         monkeypatch.setattr(env.manager.element_ids, "evaluate", hung_read)
 

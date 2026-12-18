@@ -318,7 +318,7 @@ class ControllerScopeApprovalTests(unittest.IsolatedAsyncioTestCase):
         await self.manager.approvals.lift_agent_pause()  # the request match alone, not the agent pause
         second = await self._request(ALICE)
 
-        with acting_as(ALICE), self.assertRaises(PermissionError):
+        with acting_as(ALICE), self.assertRaisesRegex(PermissionError, "an operator rejected this action"):
             await self.manager.approve(second, decided_via="agent")
 
     # --- session approvals keep the owner-of-the-session rule ---------------

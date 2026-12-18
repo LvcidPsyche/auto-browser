@@ -1,7 +1,8 @@
 """One controller process per approval store.
 
-Startup locks APPROVAL_ROOT and the configured STATE_DB_PATH, with a deadline for acquiring each lock.
-The process holds the locks until exit. Shutdown waits for approval writes up to a deadline.
+The lifespan's first step takes an exclusive OS lock on a file in APPROVAL_ROOT and on one beside STATE_DB_PATH, and
+the process keeps them for its life; a start waits a bounded time for a held lock. The shutdown's last step waits for
+the store's writes.
 
 A deployment runs one uvicorn worker (`--workers 1`) and leaves the lock files in place.
 """

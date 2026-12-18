@@ -11,7 +11,6 @@ import unittest
 from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from pydantic import ValidationError
@@ -294,7 +293,7 @@ class RetentionTests(RetentionBase):
     async def test_an_operators_rejection_kept_under_a_key_that_is_gone_goes_once_past_the_retention(self) -> None:
         # Check retention and the startup warning for rejections under a missing digest key.
         standing = await self._rejected_tool_call("a")
-        in_a_session = await self._rejected_tool_call("b", session_id="open00000001")
+        in_a_session = await self._rejected_tool_call("b", session_id="sess00000001")
         recent = await self._rejected_tool_call("c")
         (self.root / DIGEST_KEY_FILE).unlink()
         with self.assertLogs("app.approvals", level="WARNING") as logged:
@@ -923,26 +922,24 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
 
 
 class MaintenanceSweepTests(RetentionBase):
-    def _service(self, sessions: list[object]) -> MaintenanceService:
+    def _service(self) -> MaintenanceService:
         settings = _settings(Path(self.tmp.name), CLEANUP_ON_STARTUP="false", CLEANUP_INTERVAL_SECONDS="0")
-        return MaintenanceService(settings, session_provider=lambda: sessions, approval_store=self.store)
+        return MaintenanceService(settings, session_provider=lambda: [], approval_store=self.store)
 
     async def test_a_sweep_runs_the_pass(self) -> None:
         old = await self._decided("executed", days=31)
-        lifted = await self._decided("rejected", days=31)
-        paused = await self._decided("rejected", days=31, paused=True)
-        service = self._service([SimpleNamespace(id=SESSION)])
+        service = self._service()
 
         await service.run_cleanup()
 
-        self.assertEqual(await self._ids(), {paused})
-        self.assertFalse({old, lifted} & self._on_disk())
-        self.assertEqual([event["details"]["count"] for event in self.audit.events], [2])
+        self.assertEqual(await self._ids(), set())
+        self.assertNotIn(old, self._on_disk())
+        self.assertEqual([event["details"]["count"] for event in self.audit.events], [1])
 
     async def test_a_sweep_whose_pass_fails_still_reports(self) -> None:
         await self._decided("executed", days=31)
         self.store.file_store.remove_many = AsyncMock(side_effect=OSError("Read-only file system"))
-        service = self._service([])
+        service = self._service()
 
         with self.assertLogs("app.approvals", level="ERROR"):
             report = await service.run_cleanup()

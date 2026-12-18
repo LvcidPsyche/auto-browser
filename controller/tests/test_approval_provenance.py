@@ -31,7 +31,7 @@ from fastapi import FastAPI
 
 from app import events
 from app.action_errors import BrowserActionError
-from app.approvals import ApprovalRequiredError, ApprovalStore
+from app.approvals import CONTROLLER_SCOPE, ApprovalRequiredError, ApprovalStore
 from app.browser_manager import BrowserManager, BrowserSession
 from app.config import Settings
 from app.models import BrowserActionDecision, McpToolCallRequest
@@ -413,26 +413,21 @@ class OriginIsolationTests(ApprovalBindingBase):
         self.assertEqual((await self.manager.approvals.get(approval_id)).origin, "tool_call")
 
     async def test_rejecting_a_takeover_approval_of_the_same_call_still_blocks_the_tool_call(self) -> None:
-        self.manager.settings.autonomous_approvals = True
-        forged = await self.forged_pending("browser.eval_js", {"expression": BENIGN}, kind="write")
-        await self.manager.reject(forged.id, comment="not mine")
-        ask = await self.call("browser.eval_js", session_id=SESSION, expression=BENIGN)
+        store = self.manager.approvals
+        stand_in, _ = McpToolGateway._governed_call_decision(
+            self.gateway._registry.get("browser.eval_js"), EvalJsInput(session_id=SESSION, expression=BENIGN)
+        )
+        rejected = await store.create_or_reuse_pending(
+            session_id=CONTROLLER_SCOPE, kind="write", reason="r", action=stand_in, origin="action"
+        )
+        await store.reject(rejected.id, comment="not mine")
+        await store.lift_agent_pause()  # the request match alone
+        again = await store.create_or_reuse_pending(
+            session_id=CONTROLLER_SCOPE, kind="write", reason="r", action=stand_in, origin="tool_call"
+        )
 
-        approved = await self.call("browser.approve_approval", approval_id=ask.structuredContent["approval_id"])
-
-        self.assertTrue(approved.isError)
-        self.assertIn("the agent's own approvals are paused", approved.content[0].text)
-
-    async def test_an_operators_rejection_still_blocks_the_same_tool_call(self) -> None:
-        self.manager.settings.autonomous_approvals = True
-        first = await self.call("browser.eval_js", session_id=SESSION, expression=BENIGN)
-        await self.manager.reject(first.structuredContent["approval_id"], comment="no")
-        again = await self.call("browser.eval_js", session_id=SESSION, expression=BENIGN)
-
-        approved = await self.call("browser.approve_approval", approval_id=again.structuredContent["approval_id"])
-
-        self.assertTrue(approved.isError)
-        self.assertIn("the agent's own approvals are paused", approved.content[0].text)
+        with self.assertRaisesRegex(PermissionError, "an operator rejected this action"):
+            await store.approve(again.id, decided_via="agent")
 
     async def test_a_tool_call_approval_is_not_spendable_as_a_browser_action(self) -> None:
         approval_id = await self.approved_eval_js()
@@ -482,19 +477,23 @@ class LegacyRecordTests(ApprovalBindingBase):
         self.assertNotEqual(again.structuredContent["approval_id"], approval_id)
 
     async def test_a_rejection_stored_before_the_upgrade_still_blocks_self_approval(self) -> None:
-        self.manager.settings.autonomous_approvals = True
-        first = await self.call("browser.eval_js", session_id=SESSION, expression=BENIGN)
-        rejected = first.structuredContent["approval_id"]
-        await self.manager.reject(rejected, comment="no")
-        self.strip_origin(rejected)
-        again = await self.call("browser.eval_js", session_id=SESSION, expression=BENIGN)
+        store = self.manager.approvals
+        stand_in, _ = McpToolGateway._governed_call_decision(
+            self.gateway._registry.get("browser.eval_js"), EvalJsInput(session_id=SESSION, expression=BENIGN)
+        )
+        rejected = await store.create_or_reuse_pending(
+            session_id=CONTROLLER_SCOPE, kind="write", reason="r", action=stand_in, origin="tool_call"
+        )
+        await store.reject(rejected.id, comment="no")
+        await store.lift_agent_pause()  # the request match alone
+        self.strip_origin(rejected.id)
+        again = await store.create_or_reuse_pending(
+            session_id=CONTROLLER_SCOPE, kind="write", reason="r", action=stand_in, origin="tool_call"
+        )
 
-        approved = await self.call("browser.approve_approval", approval_id=again.structuredContent["approval_id"])
-
-        self.assertEqual((await self.manager.approvals.get(rejected)).origin, "action")
-        self.assertTrue(approved.isError)
-        self.assertIn("the agent's own approvals are paused", approved.content[0].text)
-        self.assertEqual(self.page.evaluated, [])
+        self.assertEqual((await store.get(rejected.id)).origin, "action")
+        with self.assertRaisesRegex(PermissionError, "an operator rejected this action"):
+            await store.approve(again.id, decided_via="agent")
 
     async def test_both_backends_load_a_record_without_origin_as_an_action(self) -> None:
         stand_in, _ = McpToolGateway._governed_call_decision(

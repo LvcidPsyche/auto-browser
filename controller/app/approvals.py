@@ -280,7 +280,8 @@ class ApprovalStore:
         await self._load_the_pause()
 
     async def _load_the_pause(self) -> None:
-        """Read the pause file at startup and log unreadable state as paused."""
+        """Read the agent pause from AGENT_PAUSE_FILE at a start: none without the file, and paused for one it cannot
+        read, with an ERROR line; the start goes on."""
         async with self._locked():
             try:
                 pause = await asyncio.to_thread(self.file_store.read_agent_pause)
@@ -1103,7 +1104,7 @@ class ApprovalStore:
                 await self._pause_for(approval.id)
                 await self._persist(approval)
             else:
-                # Persist the approval before updating the pause.
+                # After the record's write: a failed write leaves the agent paused.
                 await self._persist(approval)
                 await self._unpause_for(approval.id)
         return Decision(approval)
@@ -1252,7 +1253,8 @@ class ApprovalStore:
             await self._write_the_pause(self._pause)
 
     async def _write_the_pause_holding(self, approval_id: str) -> None:
-        """Refresh the pause file for a tracked rejection when the pause state is readable."""
+        """Write the pause file when the pause holds ``approval_id`` and its file was readable; a failed write is
+        logged."""
         if approval_id not in self._pause.paused_by or self._pause_unreadable:
             return
         try:
@@ -1261,7 +1263,8 @@ class ApprovalStore:
             logger.exception("approval store: the agent pause file was not written for %s", approval_id)
 
     async def _unpause_for(self, approval_id: str) -> None:
-        """Remove the rejection from the agent pause."""
+        """Take an approval out of the agent pause: from its file, then from memory; from memory alone while the
+        file is unreadable."""
         if approval_id not in self._pause.paused_by:
             return
         kept = tuple(paused for paused in self._pause.paused_by if paused != approval_id)
@@ -1290,6 +1293,7 @@ class ApprovalStore:
 
     async def _lift_agent_pause(self, comment: str | None) -> list[str] | None:
         async with self._locked():
+            # A pause path that is not a regular file refuses the lift (AgentPausePathError).
             await asyncio.to_thread(self.file_store.agent_pause_path)
             if not self._agent_paused():
                 return None

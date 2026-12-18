@@ -123,7 +123,11 @@ async def test_what_is_no_button_of_the_table_is_pressed(answer: Any) -> None:
 
 @pytest.mark.parametrize(
     "failure",
-    [BrowserActionError("Delete account <b>now</b>", code=PAGE_NOT_RESPONDING), RuntimeError("Delete account")],
+    [
+        BrowserActionError("Delete account <b>now</b>", code=PAGE_NOT_RESPONDING),
+        RuntimeError("Delete account"),
+        TimeoutError("Delete account"),
+    ],
 )
 async def test_a_press_read_error_is_refused_and_logged(failure: Exception, caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG, logger="app.browser.click_target")
@@ -132,18 +136,17 @@ async def test_a_press_read_error_is_refused_and_logged(failure: Exception, capl
         await _read(_ids(failure))
 
     assert stopped.value.code == "target_classification_failed"
-    info = [record.getMessage() for record in caplog.records if record.levelno == logging.INFO]
-    assert len(info) == 1 and "session-7" in info[0] and type(failure).__name__ in info[0]
-    assert "Delete account" not in info[0]
+    (record,) = [record for record in caplog.records if record.name == "app.browser.click_target"]
+    info = record.getMessage()
+    assert record.levelno == logging.INFO and "session-7" in info and type(failure).__name__ in info
+    assert "Delete account" not in info
 
 
 @pytest.mark.parametrize("phase", ["target", "press"])
-@pytest.mark.parametrize(
-    "failure", [PlaywrightError("read failed"), TimeoutError("read timed out")], ids=["read-error", "timeout"]
-)
-async def test_classification_failure_stops_the_action(phase: str, failure: Exception) -> None:
+async def test_classification_failure_stops_the_action(phase: str) -> None:
     page = SimpleNamespace(mouse=SimpleNamespace(down=AsyncMock(), up=AsyncMock()))
     session = SimpleNamespace(id="test-session", page=page)
+    failure = PlaywrightError("read failed")
     reads = [failure] if phase == "target" else [CLOSE, failure]
     manager = SimpleNamespace(
         get_session=AsyncMock(return_value=session),
@@ -158,7 +161,6 @@ async def test_classification_failure_stops_the_action(phase: str, failure: Exce
 
     with (
         patch.object(service, "_dispatch_decision", side_effect=press) as dispatch,
-        patch("asyncio.sleep", new=AsyncMock()),
         pytest.raises(BrowserActionError, match="Observe the page again and retry") as stopped,
     ):
         await service.execute_decision(session.id, action)
