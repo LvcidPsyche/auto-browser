@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from playwright.async_api import Browser
 
 from ...action_errors import SESSION_CLOSED_GATE_LOST, BrowserUnreachableError, SessionNotFoundError
+from ...approval_execution import tool_call_effect_started
 from ...auth_policy import credentials_for
 from ...browser_sandbox import read_endpoint_file, redact_endpoints, refusal, snapshot_shared_state, verified_on
 from ...session_isolation import IsolatedBrowserRuntime
@@ -175,6 +176,7 @@ class BrowserRuntimeService:
                     f"Cannot attach a new browser: close the {in_use} live session{'' if in_use == 1 else 's'} "
                     "using the current browser first, since replacing it would end them."
                 )
+            tool_call_effect_started()
             previous = manager.browser
             browser = await _connect_over_cdp(manager.playwright, cdp_url)
             await manager.request_gates.attach(browser, attach_mode=True)

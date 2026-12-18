@@ -53,6 +53,7 @@ from uuid import uuid4
 
 logger = logging.getLogger(__name__)
 
+from .approval_execution import tool_call_effect_started
 from .auth_policy import credential_names_operator
 from .session_ownership import ANONYMOUS, acting_as, as_system, may_use, owner_identity, verified_operator
 from .utils import PRIVATE_FILE_MODE, UTC, atomic_write_text, error_text, error_text_for_log, quoted_for_log
@@ -362,6 +363,7 @@ class CronService:
             jobs = self._load()
             if len(jobs) >= self._max_jobs:
                 raise ValueError(f"Cron job limit reached ({self._max_jobs})")
+            tool_call_effect_started()
 
             job_id = uuid4().hex[:12]
             webhook_key = secrets.token_hex(32) if webhook_enabled else None
@@ -463,6 +465,7 @@ class CronService:
     async def delete_job(self, job_id: str) -> bool:
         async with self._lock:
             jobs = self._load()
+            tool_call_effect_started()
             try:
                 self._accessible(jobs, job_id)
             except KeyError:
@@ -481,6 +484,7 @@ class CronService:
         async with self._lock:
             jobs = self._load()
             job = self._accessible(jobs, job_id)
+            tool_call_effect_started()
             job.pop("webhook_key", None)  # a plaintext key from an older store does not outlive its replacement
             job["webhook_key_hash"] = _hash_webhook_key(new_key)
             self._save(jobs)
@@ -500,6 +504,7 @@ class CronService:
         async with self._lock:
             jobs = self._load()
             job = self._accessible(jobs, job_id)
+            tool_call_effect_started()
             key_hash = self._stored_key_hash(job)
             if key_hash:
                 job.pop("webhook_key", None)
@@ -658,6 +663,7 @@ class CronService:
 
         # Claim the slot before the first await, so a webhook and a scheduled
         # fire arriving together cannot both pass the check above.
+        tool_call_effect_started()
         self._active_runs[job_id] = ""
         # Fires as the job's owner, whoever triggered it (the scheduler, a
         # webhook): the session and the agent job are theirs. An unowned job
@@ -821,6 +827,7 @@ class CronService:
                 if audited:
                     job[_REFUSAL_AUDITED] = True
                 else:
+                    tool_call_effect_started()
                     del job[_REFUSAL_AUDITED]
                 self._save(jobs)
         except (CronStoreUnreadableError, OSError) as exc:

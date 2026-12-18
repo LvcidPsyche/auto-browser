@@ -7,6 +7,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from .approval_execution import tool_call_effect_started
 from .session_ownership import may_use, verified_operator
 from .utils import atomic_write_text, quoted_for_log, run_to_completion, utc_now
 
@@ -118,6 +119,7 @@ class MemoryManager:
                 )
 
             path = self._profile_path(name)
+            tool_call_effect_started()
             # Awaited to its end however often the save is cancelled, so the lock goes only once the write has landed:
             # let go at a cancel, a delete that took the lock next was undone by the write (reviews of c4 and c4b).
             await run_to_completion(asyncio.to_thread(atomic_write_text, path, profile.model_dump_json(indent=2)))
@@ -165,9 +167,10 @@ class MemoryManager:
         # Under the lock a save holds: a delete between a save's read and its write was undone by that write.
         async with self._lock:
             profile = await self._load(name)
+            self._require_access(name, profile)
+            tool_call_effect_started()
             if profile is None:
                 return False
-            self._require_access(name, profile)
             # To its end, as a save's write is: an unlink that landed after the lock went removed the next save's file.
             await run_to_completion(asyncio.to_thread(self._profile_path(name).unlink))
             return True

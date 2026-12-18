@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from ...action_records import write_record
+from ...approval_execution import tool_call_effect_started
 from ...utils import utc_now
 from .remote_access import TAKEOVER_NOTE
 
@@ -39,6 +40,7 @@ class BrowserTakeoverService:
         }
 
         async def writes() -> None:
+            tool_call_effect_started()
             await manager._append_jsonl(session.artifact_dir / "actions.jsonl", line)
             await manager.audit.append(
                 event_type="takeover_requested",

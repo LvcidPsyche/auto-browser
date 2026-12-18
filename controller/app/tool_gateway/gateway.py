@@ -24,7 +24,14 @@ from ..action_errors import (
 )
 from ..admin_operators import require_admin_operator
 from ..approval_display import shown_code_points
-from ..approvals import CONTROLLER_SCOPE, ApprovalRefusal, ApprovalRequiredError, given_back_notes, held_for_execution
+from ..approvals import (
+    CONTROLLER_SCOPE,
+    ApprovalRefusal,
+    ApprovalRequiredError,
+    given_back_notes,
+    held_for_execution,
+    tool_call_effect_started,
+)
 from ..browser.element_ids import refuse_selector_hint
 from ..browser.page_read import MOVED_DETAIL, PAGE_READ_TIMEOUT_SECONDS, bounded, locked_read, start_read
 from ..browser.request_gate import block_summary
@@ -1334,6 +1341,7 @@ class McpToolGateway:
                     self.manager._assert_url_allowed(url)
                 if domain:
                     self.manager._assert_url_allowed(f"https://{domain.lstrip('.')}/")
+            tool_call_effect_started()
             write.reached_page = True
             await session.context.add_cookies(payload.cookies)
         return {"session_id": payload.session_id, "set": len(payload.cookies)}

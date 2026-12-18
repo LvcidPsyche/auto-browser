@@ -26,13 +26,17 @@ from app.action_errors import BrowserActionError
 from app.actions import pipeline
 from app.approval_backends import AGENT_PAUSE_FILE
 from app.approvals import CONTROLLER_SCOPE, ApprovalRequiredError, ApprovalStore, ServerStateRefusal
-from app.models import BrowserActionDecision, OperatorIdentity
+from app.cron_service import CronService
+from app.harness.iterate import HarnessService
+from app.memory_manager import MemoryManager
+from app.models import BrowserActionDecision, McpToolCallRequest, OperatorIdentity
 from app.orchestrator import BrowserOrchestrator
 from app.routes._utils import require_session_access
 from app.routes.operations import create_operations_router
 from app.session_ownership import acting_as
+from app.session_share import SessionShareManager
 from tests.test_approval_give_back_window import ClaimWindowBase
-from tests.test_approval_spend import SESSION, FakePage
+from tests.test_approval_spend import SESSION, START_URL, FakePage
 from tests.test_autonomous_approvals import ALICE, BOB, DecidingAdapter, add_fake_session
 from tests.test_session_ownership import ALICE_BY_HEADER
 
@@ -291,29 +295,49 @@ class PauseFileTests(unittest.IsolatedAsyncioTestCase):
 
 
 class HeldToolCallTests(PauseBase):
-    """A governed tool call the agent approved itself waits on the session lock while an operator rejects."""
+    """A governed tool call the agent approved itself waits before its effect while an operator rejects."""
 
-    async def refused_after_a_rejection(self, name: str, **arguments: Any) -> None:
-        asked = await self.call(name, session_id=SESSION, **arguments)
+    async def refused_while_blocked(
+        self,
+        tool_name: str,
+        *,
+        block: Any,
+        unblock: Any,
+        **arguments: Any,
+    ) -> None:
+        asked = await self.gateway.call_tool(McpToolCallRequest(name=tool_name, arguments=arguments))
         self.assertEqual(asked.structuredContent.get("status"), "approval_required", asked.content[0].text)
         approval_id = asked.structuredContent["approval_id"]
         approved = await self.call("browser.approve_approval", approval_id=approval_id)
         self.assertFalse(approved.isError, approved.content[0].text)
         rejected = await self.asked(DELETE)
 
-        await self.session.lock.acquire()  # another call holds the session
+        await block()
         try:
-            call = asyncio.create_task(self.call(name, session_id=SESSION, approval_id=approval_id, **arguments))
+            call = asyncio.create_task(
+                self.gateway.call_tool(
+                    McpToolCallRequest(name=tool_name, arguments={**arguments, "approval_id": approval_id})
+                )
+            )
             await self.until(lambda: approval_id in self.store._claims)
             await self.manager.reject(rejected, comment="no")
         finally:
-            self.session.lock.release()
+            unblock()
         answer = await asyncio.wait_for(call, WAIT_SECONDS)
 
         self.assertTrue(answer.isError, answer.content[0].text)
         self.assertEqual(answer.structuredContent.get("code"), SUSPENDED, answer.content[0].text)
         # A tool call's approval is spent once its call claims it.
         self.assertEqual(await self.status(approval_id), "executed")
+
+    async def refused_after_a_rejection(self, name: str, **arguments: Any) -> None:
+        await self.refused_while_blocked(
+            name,
+            session_id=SESSION,
+            block=self.session.lock.acquire,
+            unblock=self.session.lock.release,
+            **arguments,
+        )
 
     async def test_a_script_does_not_run(self) -> None:
         await self.refused_after_a_rejection("browser.eval_js", expression="document.title")
@@ -334,6 +358,348 @@ class HeldToolCallTests(PauseBase):
         )
 
         self.assertEqual(self.page.clicks, 0)
+
+    async def test_a_memory_profile_delete_does_not_run(self) -> None:
+        memory = MemoryManager(Path(self.tempdir.name) / "memory")
+        await memory.startup()
+        await memory.save("notes", goal_summary="keep me")
+        self.manager.memory = memory
+
+        await self.refused_while_blocked(
+            "browser.delete_memory_profile",
+            profile_name="notes",
+            workflow_profile="governed",
+            block=memory._lock.acquire,
+            unblock=memory._lock.release,
+        )
+
+        self.assertIsNotNone(await memory.get("notes"))
+
+    async def test_a_memory_profile_delete_waiting_on_its_read_does_not_run(self) -> None:
+        memory = MemoryManager(Path(self.tempdir.name) / "memory")
+        await memory.startup()
+        await memory.save("notes", goal_summary="keep me")
+        self.manager.memory = memory
+
+        reading, release = asyncio.Event(), asyncio.Event()
+        original_load = memory._load
+
+        async def paused_load(name: str) -> Any:
+            profile = await original_load(name)
+            if not release.is_set():
+                reading.set()
+                await asyncio.wait_for(release.wait(), WAIT_SECONDS)
+            return profile
+
+        memory._load = paused_load  # type: ignore[method-assign]
+        asked = await self.call("browser.delete_memory_profile", profile_name="notes", workflow_profile="governed")
+        approval_id = asked.structuredContent["approval_id"]
+        await self.call("browser.approve_approval", approval_id=approval_id)
+        rejected = await self.asked(DELETE)
+
+        call = asyncio.create_task(
+            self.call(
+                "browser.delete_memory_profile",
+                profile_name="notes",
+                workflow_profile="governed",
+                approval_id=approval_id,
+            )
+        )
+        await asyncio.wait_for(reading.wait(), WAIT_SECONDS)
+        await self.manager.reject(rejected, comment="no")
+        release.set()
+        answer = await asyncio.wait_for(call, WAIT_SECONDS)
+
+        self.assertTrue(answer.isError, answer.content[0].text)
+        self.assertEqual(answer.structuredContent.get("code"), SUSPENDED, answer.content[0].text)
+        self.assertIsNotNone(await original_load("notes"))
+
+    async def test_a_memory_profile_save_does_not_run(self) -> None:
+        memory = MemoryManager(Path(self.tempdir.name) / "memory")
+        await memory.startup()
+        self.manager.memory = memory
+
+        await self.refused_while_blocked(
+            "browser.save_memory_profile",
+            session_id=SESSION,
+            profile_name="fresh",
+            goal_summary="do not write",
+            workflow_profile="governed",
+            block=memory._lock.acquire,
+            unblock=memory._lock.release,
+        )
+
+        self.assertIsNone(await memory.get("fresh"))
+
+    async def test_a_tab_close_does_not_run(self) -> None:
+        second = FakePage()
+        second.close = AsyncMock()  # type: ignore[attr-defined]
+        self.session.context = SimpleNamespace(pages=[self.page, second])  # type: ignore[assignment]
+
+        await self.refused_after_a_rejection("browser.close_tab", index=1, workflow_profile="governed")
+
+        second.close.assert_not_awaited()
+
+    async def test_a_session_close_does_not_run(self) -> None:
+        self.session.context = SimpleNamespace(close=AsyncMock())  # type: ignore[assignment]
+
+        await self.refused_after_a_rejection("browser.close_session", workflow_profile="governed")
+
+        self.assertIn(SESSION, self.manager.sessions)
+        self.session.context.close.assert_not_awaited()
+
+    async def test_a_save_auth_state_does_not_run(self) -> None:
+        self.manager.auth_state.write_storage_state = AsyncMock()  # type: ignore[method-assign]
+
+        await self.refused_after_a_rejection("browser.save_auth_state", path="state.json", workflow_profile="governed")
+
+        self.manager.auth_state.write_storage_state.assert_not_awaited()
+        self.assertFalse((self.session.auth_dir / "state.json").exists())
+
+    async def test_a_save_auth_profile_does_not_run(self) -> None:
+        self.manager.auth_state.write_storage_state = AsyncMock()  # type: ignore[method-assign]
+
+        await self.refused_after_a_rejection(
+            "browser.save_auth_profile", profile_name="shop", workflow_profile="governed"
+        )
+
+        self.manager.auth_state.write_storage_state.assert_not_awaited()
+        self.assertFalse(self.manager.auth_profiles.dir("shop", create=False).exists())
+
+    async def test_a_human_takeover_does_not_run(self) -> None:
+        blocked, release = asyncio.Event(), asyncio.Event()
+        original_summary = self.manager._session_summary
+
+        async def paused_summary(session: Any, **kwargs: Any) -> dict[str, Any]:
+            if not release.is_set():
+                blocked.set()
+                await asyncio.wait_for(release.wait(), WAIT_SECONDS)
+            return await original_summary(session, **kwargs)
+
+        self.manager._session_summary = paused_summary  # type: ignore[method-assign]
+        asked = await self.call(
+            "browser.request_human_takeover", session_id=SESSION, reason="help", workflow_profile="governed"
+        )
+        approval_id = asked.structuredContent["approval_id"]
+        await self.call("browser.approve_approval", approval_id=approval_id)
+        rejected = await self.asked(DELETE)
+
+        call = asyncio.create_task(
+            self.call(
+                "browser.request_human_takeover",
+                session_id=SESSION,
+                reason="help",
+                workflow_profile="governed",
+                approval_id=approval_id,
+            )
+        )
+        await asyncio.wait_for(blocked.wait(), WAIT_SECONDS)
+        await self.manager.reject(rejected, comment="no")
+        release.set()
+        answer = await asyncio.wait_for(call, WAIT_SECONDS)
+
+        self.assertTrue(answer.isError, answer.content[0].text)
+        self.assertEqual(answer.structuredContent.get("code"), SUSPENDED, answer.content[0].text)
+        self.assertEqual(await self.manager.audit.list(event_type="takeover_requested"), [])
+
+    async def test_a_cookie_write_does_not_run(self) -> None:
+        add_cookies = AsyncMock()
+        self.session.context = SimpleNamespace(add_cookies=add_cookies)  # type: ignore[assignment]
+        blocked, release = asyncio.Event(), asyncio.Event()
+
+        async def paused_preflight(*_: Any, **__: Any) -> None:
+            blocked.set()
+            await asyncio.wait_for(release.wait(), WAIT_SECONDS)
+
+        self.manager._ensure_witness_remote_ready = paused_preflight  # type: ignore[method-assign]
+        cookies = [{"name": "sid", "value": "secret", "url": START_URL}]
+        asked = await self.call("browser.set_cookies", session_id=SESSION, cookies=cookies, workflow_profile="governed")
+        approval_id = asked.structuredContent["approval_id"]
+        await self.call("browser.approve_approval", approval_id=approval_id)
+        rejected = await self.asked(DELETE)
+
+        call = asyncio.create_task(
+            self.call(
+                "browser.set_cookies",
+                session_id=SESSION,
+                cookies=cookies,
+                workflow_profile="governed",
+                approval_id=approval_id,
+            )
+        )
+        await asyncio.wait_for(blocked.wait(), WAIT_SECONDS)
+        await self.manager.reject(rejected, comment="no")
+        release.set()
+        answer = await asyncio.wait_for(call, WAIT_SECONDS)
+
+        self.assertTrue(answer.isError, answer.content[0].text)
+        self.assertEqual(answer.structuredContent.get("code"), SUSPENDED, answer.content[0].text)
+        add_cookies.assert_not_awaited()
+
+    async def test_a_session_share_mint_does_not_run(self) -> None:
+        share_manager = SessionShareManager(
+            secret="test-secret", revocations_path=Path(self.tempdir.name) / "revocations.json"
+        )
+        self.gateway.share_manager = share_manager
+
+        async def acquire_store_lock() -> None:
+            share_manager._store_lock.acquire()
+
+        await self.refused_while_blocked(
+            "browser.share_session",
+            session_id=SESSION,
+            workflow_profile="governed",
+            block=acquire_store_lock,
+            unblock=share_manager._store_lock.release,
+        )
+
+        self.assertEqual(await self.manager.audit.list(event_type="share_minted"), [])
+
+    async def test_a_session_share_revoke_does_not_run(self) -> None:
+        share_manager = SessionShareManager(
+            secret="test-secret", revocations_path=Path(self.tempdir.name) / "revocations.json"
+        )
+        token = share_manager.create_token(SESSION)["token"]
+        self.gateway.share_manager = share_manager
+
+        async def acquire_store_lock() -> None:
+            share_manager._store_lock.acquire()
+
+        await self.refused_while_blocked(
+            "browser.revoke_session_share",
+            session_id=SESSION,
+            workflow_profile="governed",
+            block=acquire_store_lock,
+            unblock=share_manager._store_lock.release,
+        )
+
+        self.assertTrue(share_manager.token_info(token)["valid"])
+        self.assertEqual(await self.manager.audit.list(event_type="share_revoked"), [])
+
+    async def test_cron_mutations_do_not_run(self) -> None:
+        cron_service = CronService(
+            Path(self.tempdir.name) / "crons.json",
+            job_queue=SimpleNamespace(enqueue_run=AsyncMock()),
+            manager=self.manager,
+        )
+        existing = await cron_service.create_job(name="daily", goal="check", provider="openai", webhook_enabled=True)
+        job_id = existing["id"]
+        original_hash = cron_service._load()[job_id]["webhook_key_hash"]
+        self.gateway.cron_service = cron_service
+
+        await self.refused_while_blocked(
+            "browser.create_cron_job",
+            name="new-job",
+            goal="check",
+            webhook_enabled=True,
+            workflow_profile="governed",
+            block=cron_service._lock.acquire,
+            unblock=cron_service._lock.release,
+        )
+        self.assertEqual(set(cron_service._load()), {job_id})
+
+        await self.manager.lift_agent_pause()
+        await self.refused_while_blocked(
+            "browser.rotate_cron_webhook_key",
+            job_id=job_id,
+            workflow_profile="governed",
+            block=cron_service._lock.acquire,
+            unblock=cron_service._lock.release,
+        )
+        self.assertEqual(cron_service._load()[job_id]["webhook_key_hash"], original_hash)
+
+        await self.manager.lift_agent_pause()
+        await self.refused_while_blocked(
+            "browser.revoke_cron_webhook_key",
+            job_id=job_id,
+            workflow_profile="governed",
+            block=cron_service._lock.acquire,
+            unblock=cron_service._lock.release,
+        )
+        self.assertEqual(cron_service._load()[job_id]["webhook_key_hash"], original_hash)
+
+        await self.manager.lift_agent_pause()
+        await self.refused_while_blocked(
+            "browser.delete_cron_job",
+            job_id=job_id,
+            workflow_profile="governed",
+            block=cron_service._lock.acquire,
+            unblock=cron_service._lock.release,
+        )
+        self.assertIn(job_id, cron_service._load())
+
+    async def test_a_cron_trigger_does_not_run(self) -> None:
+        self.settings.api_bearer_tokens = "alice:token-alice"
+        self.manager.create_session = AsyncMock(return_value={"id": "cron-s1"})  # type: ignore[method-assign]
+        enqueue_run = AsyncMock(return_value={"id": "agent-job-1"})
+        cron_service = CronService(
+            Path(self.tempdir.name) / "crons.json",
+            job_queue=SimpleNamespace(enqueue_run=enqueue_run),
+            manager=self.manager,
+        )
+        with acting_as(ALICE):
+            created = await cron_service.create_job(name="owned", goal="check", provider="openai")
+        job_id = created["id"]
+        self.gateway.cron_service = cron_service
+
+        refusal_lock = cron_service._refusal_lock(job_id)
+        with acting_as(ALICE):
+            await self.refused_while_blocked(
+                "browser.trigger_cron_job",
+                job_id=job_id,
+                workflow_profile="governed",
+                block=refusal_lock.acquire,
+                unblock=refusal_lock.release,
+            )
+
+        self.manager.create_session.assert_not_awaited()
+        enqueue_run.assert_not_awaited()
+
+    async def test_a_cdp_attach_does_not_run(self) -> None:
+        self.settings.browser_sandbox = "auto"
+        self.session.owns_browser = True
+        self.manager.playwright = SimpleNamespace(chromium=SimpleNamespace(connect_over_cdp=AsyncMock()))  # type: ignore[assignment]
+
+        await self.refused_while_blocked(
+            "browser.cdp_attach",
+            cdp_url="http://127.0.0.1:9222",
+            workflow_profile="governed",
+            block=self.manager._browser_lock.acquire,
+            unblock=self.manager._browser_lock.release,
+        )
+
+        self.manager.playwright.chromium.connect_over_cdp.assert_not_awaited()
+
+    async def test_a_shadow_browse_does_not_launch_chromium(self) -> None:
+        self.settings.shadow_browse_enabled = True
+        launch = AsyncMock()
+        self.manager.playwright = SimpleNamespace(chromium=SimpleNamespace(launch=launch))  # type: ignore[assignment]
+        self.session.context = SimpleNamespace(storage_state=AsyncMock(return_value={"cookies": [], "origins": []}))  # type: ignore[assignment]
+
+        await self.refused_after_a_rejection("browser.enable_shadow_browse", workflow_profile="governed")
+
+        launch.assert_not_awaited()
+
+    async def test_a_harness_convergence_run_does_not_start(self) -> None:
+        harness_root = Path(self.tempdir.name) / "harness"
+        harness_service = HarnessService(harness_root)
+        self.gateway.harness_service = harness_service
+
+        await self.refused_while_blocked(
+            "harness.start_convergence",
+            contract={
+                "id": "demo",
+                "goal": "check",
+                "postconditions": [{"kind": "url_contains", "value": "example.com"}],
+                "budget": {"max_attempts": 1, "max_steps": 1, "max_wall_seconds": 30},
+            },
+            mock_final_observation={"url": START_URL},
+            workflow_profile="governed",
+            block=harness_service._admission.acquire,
+            unblock=harness_service._admission.release,
+        )
+
+        self.assertEqual(harness_service.list_runs(), [])
 
 
 class WithdrawalTests(PauseBase):

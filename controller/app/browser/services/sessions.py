@@ -20,6 +20,7 @@ from ...action_errors import (
     SessionNotFoundError,
 )
 from ...action_records import wait_for_pending_record
+from ...approval_execution import tool_call_effect_started
 from ...auth_policy import has_named_credentials
 from ...browser_scripts import apply_stealth, cap_title
 from ...models import SessionRecord, SessionStatus
@@ -226,6 +227,7 @@ class BrowserSessionService(SessionCreation):
                 raise SessionNotFoundError(session.id, status="closed")
             # A cancelled action's record may still be finishing behind it: the close is recorded after it.
             await wait_for_pending_record(session)
+            tool_call_effect_started()
             return await self._close_locked(session, reason)
         finally:
             if locked:
@@ -354,6 +356,7 @@ class BrowserSessionService(SessionCreation):
             await asyncio.wait_for(session.lock.acquire(), timeout=CLOSE_LOCK_WAIT_SECONDS)
             return True
         except TimeoutError:
+            tool_call_effect_started()
             logger.warning("session %s is busy; closing its browser context so it can be closed", session.id)
         await self._teardown_step(session.id, "close a stuck browser context", session.context.close)
         try:
@@ -575,6 +578,7 @@ class BrowserSessionService(SessionCreation):
                 manager._assert_url_allowed(current_url)
             # In-memory export: shadow state never touches disk.
             storage_state = await session.context.storage_state()
+        tool_call_effect_started()
 
         from ...browser_manager import BrowserSession
 
