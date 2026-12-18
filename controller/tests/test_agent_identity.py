@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import tempfile
 import unittest
@@ -51,7 +52,7 @@ class AgentIdentitySettingsTests(unittest.TestCase):
                 os.environ.pop("HUMAN_LIKE_INPUT", None)
                 self.assertIsNone(Settings(_env_file=None).agent_identity)
 
-        for valid in ("A", "ops-agent", "acme.agent_2-v1", "x" * 64):
+        for valid in ("A", "ops-agent", "ops.agent_2-v1", "x" * 64):
             with self.subTest(valid=valid), patch.dict(os.environ, {"AGENT_IDENTITY": valid}, clear=False):
                 os.environ.pop("HUMAN_LIKE_INPUT", None)
                 s = Settings(_env_file=None)
@@ -66,6 +67,7 @@ class AgentIdentitySettingsTests(unittest.TestCase):
 
     def test_agent_identity_forces_human_like_input_off_and_refuses_explicit_true(self) -> None:
         with patch.dict(os.environ, {"AGENT_IDENTITY": "ops-agent"}, clear=False):
+            os.environ.pop("HUMAN_LIKE_INPUT", None)
             s = Settings(_env_file=None)
             self.assertFalse(s.human_like_input)
             svc = BrowserActionService(SimpleNamespace(settings=s))
@@ -84,8 +86,11 @@ class AgentIdentitySettingsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             env_file = Path(tmp) / ".env"
             env_file.write_text("AGENT_IDENTITY=ops-agent\nHUMAN_LIKE_INPUT=true\n", encoding="utf-8")
-            with self.assertRaises(ValidationError):
-                Settings(_env_file=env_file)
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("AGENT_IDENTITY", None)
+                os.environ.pop("HUMAN_LIKE_INPUT", None)
+                with self.assertRaises(ValidationError):
+                    Settings(_env_file=env_file)
 
 
 class AgentIdentitySessionTests(unittest.IsolatedAsyncioTestCase):
@@ -121,12 +126,39 @@ class AgentIdentitySessionTests(unittest.IsolatedAsyncioTestCase):
             [expected, expected],
         )
 
+    async def test_concurrent_first_sessions_query_browser_version_once(self) -> None:
+        ctx = FakeContext(FakePage())
+        browser = _CdpFakeBrowser(ctx, base_ua="Mozilla/5.0 TestChrome/159.0")
+        started = asyncio.Event()
+        release = asyncio.Event()
+        orig_new_cdp = browser.new_browser_cdp_session
+
+        async def _slow_cdp():
+            started.set()
+            await release.wait()
+            return await orig_new_cdp()
+
+        browser.new_browser_cdp_session = AsyncMock(side_effect=_slow_cdp)
+        self.manager._acquire_session_browser = AsyncMock(return_value=(browser, None))  # type: ignore[method-assign]
+
+        t1 = asyncio.create_task(self.manager.create_session(name="one"))
+        await started.wait()
+        t2 = asyncio.create_task(self.manager.create_session(name="two"))
+        await asyncio.sleep(0)
+        release.set()
+        r1, r2 = await asyncio.gather(t1, t2)
+
+        expected = "Mozilla/5.0 TestChrome/159.0 Agent/ops-agent"
+        self.assertEqual(self.manager.sessions[r1["id"]].user_agent, expected)
+        self.assertEqual(self.manager.sessions[r2["id"]].user_agent, expected)
+        self.assertEqual(browser.version_calls, 1)
+
     async def test_explicit_user_agent_without_exact_token_is_refused(self) -> None:
         ctx = FakeContext(FakePage())
         browser = _CdpFakeBrowser(ctx)
         self.manager._acquire_session_browser = AsyncMock(return_value=(browser, None))  # type: ignore[method-assign]
 
-        for bad_ua in ("Custom/1.0", "Custom/1.0 Agent/ops-agent-extra", "Custom/1.0 XAgent/ops-agent"):
+        for bad_ua in ("", "Custom/1.0", "Custom/1.0 Agent/ops-agent-extra", "Custom/1.0 XAgent/ops-agent"):
             with self.subTest(user_agent=bad_ua), self.assertRaises(ValueError):
                 await self.manager.create_session(name="bad", user_agent=bad_ua)
 

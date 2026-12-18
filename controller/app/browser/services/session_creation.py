@@ -53,7 +53,7 @@ def _has_agent_identity_token(user_agent: str, identity: str) -> bool:
 
 
 def _validate_agent_user_agent(user_agent: str | None, identity: str | None) -> None:
-    if identity and user_agent and not _has_agent_identity_token(user_agent, identity):
+    if identity and user_agent is not None and not _has_agent_identity_token(user_agent, identity):
         raise ValueError(f"user_agent must include '{AGENT_UA_PREFIX}{identity}' when AGENT_IDENTITY is set")
 
 
@@ -585,26 +585,38 @@ class SessionCreation:
         cached = cache.get(browser)
         if cached:
             return cached
-        cdp = await browser.new_browser_cdp_session()
-        try:
-            version_info = await asyncio.wait_for(
-                cdp.send("Browser.getVersion"),
-                timeout=_BROWSER_VERSION_TIMEOUT_SECONDS,
-            )
-        finally:
-            with contextlib.suppress(Exception):
-                await asyncio.wait_for(cdp.detach(), timeout=2.0)
-        ua = str((version_info or {}).get("userAgent") or "").strip()
-        if not ua:
-            raise RuntimeError("Browser.getVersion did not return a User-Agent string")
-        cache[browser] = ua
-        return ua
+        locks = getattr(self, "_browser_ua_locks", None)
+        if locks is None:
+            locks = weakref.WeakKeyDictionary()
+            self._browser_ua_locks = locks
+        lock = locks.get(browser)
+        if lock is None:
+            lock = asyncio.Lock()
+            locks[browser] = lock
+        async with lock:
+            cached = cache.get(browser)
+            if cached:
+                return cached
+            cdp = await browser.new_browser_cdp_session()
+            try:
+                version_info = await asyncio.wait_for(
+                    cdp.send("Browser.getVersion"),
+                    timeout=_BROWSER_VERSION_TIMEOUT_SECONDS,
+                )
+            finally:
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(cdp.detach(), timeout=2.0)
+            ua = str((version_info or {}).get("userAgent") or "").strip()
+            if not ua:
+                raise RuntimeError("Browser.getVersion did not return a User-Agent string")
+            cache[browser] = ua
+            return ua
 
     async def _resolve_agent_user_agent(self, browser: Any, user_agent: str | None) -> str | None:
         identity = getattr(self.manager.settings, "agent_identity", None)
         if not identity:
             return user_agent
-        if user_agent:
+        if user_agent is not None:
             _validate_agent_user_agent(user_agent, identity)
             return user_agent
         base_ua = await self._browser_user_agent(browser)
