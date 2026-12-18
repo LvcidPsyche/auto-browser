@@ -9,7 +9,7 @@ from typing import Any
 import httpx
 from playwright.async_api import Error as PlaywrightError
 
-from .approval_display import HIDDEN_REASON
+from .approval_display import REDACTED_MARK
 from .approvals import (
     APPROVAL_SUSPENDED,
     SENSITIVE_TEXT_PREFIX,
@@ -57,9 +57,6 @@ def _provider_failure_status(exc: Exception) -> int | None:
     return None
 
 
-_REDACTED = "[REDACTED]"
-
-
 def _execution_hides_step_text(decision: BrowserActionDecision, execution: dict[str, Any] | None) -> bool:
     if not isinstance(execution, dict):
         return False
@@ -91,10 +88,9 @@ def _redacted_step_output(
     """Withhold the decision's text, reason and raw response for protected input."""
     decision_dict = decision.model_dump()
     if force_redact or decision.sensitive or _execution_hides_step_text(decision, execution):
-        secret_text = decision_dict.get("text")
-        if isinstance(secret_text, str) and secret_text:
-            decision_dict["text"] = _REDACTED
-        decision_dict["reason"] = HIDDEN_REASON
+        if decision.text:
+            decision_dict["text"] = REDACTED_MARK
+        decision_dict["reason"] = REDACTED_MARK
         return decision_dict, None
     return decision_dict, raw_text
 
@@ -231,16 +227,17 @@ class BrowserOrchestrator:
                 error_text_for_log(exc),
                 error_lines_for_log(exc),
             )
+            # Include returned approvals in the step result.
+            execution = given_back_notes(exc) or None
             error_code = _provider_failure_status(exc)
-            error_message = PROVIDER_FAILED_ERROR if error_code else STEP_FAILED_ERROR
             if isinstance(exc, TargetClassificationFailed):
                 error_code = exc.status_code
                 error_message = exc.message
-            # Include returned approvals in the step result.
-            execution = given_back_notes(exc) or None
-            if getattr(exc, "code", None) == APPROVAL_SUSPENDED:
+            elif getattr(exc, "code", None) == APPROVAL_SUSPENDED:
                 error_message = error_text(exc)
                 execution = {"code": APPROVAL_SUSPENDED, **(execution or {})}
+            else:
+                error_message = PROVIDER_FAILED_ERROR if error_code else STEP_FAILED_ERROR
             result = AgentStepResult(
                 provider=provider_name,
                 model=model_name,

@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 from app.agent_jobs import QUEUED_OPERATOR_CREDENTIAL_REMOVED, AgentJobQueue, AgentJobStore
+from app.approval_display import REDACTED_MARK
 from app.models import (
     AgentJobCheckpoint,
     AgentJobRecord,
@@ -1332,3 +1333,45 @@ class AgentJobQueueBacklogTests(unittest.IsolatedAsyncioTestCase):
     async def _all_done(self) -> None:
         while len(self.orchestrator.goals) < self.BACKLOG or await self.queue.store.list(status="running"):
             await asyncio.sleep(0.01)
+
+
+async def test_a_step_whose_decision_is_no_dict_falls_back_to_its_checkpoint(tmp_path: Path) -> None:
+    # The start's scrub reads only steps whose decision is a dict; any other step is left as it is, and its
+    # checkpoint's own action says whether its reason is hidden.
+    steps = [
+        {"decision": None},
+        {"decision": "type"},
+        {"execution": {"text_redacted": True}},
+        "not a dict",
+        {
+            "decision": {"action": "type", "text": "secret text", "reason": "fill"},
+            "execution": {"text_redacted": True},
+            "raw_text": "raw",
+        },
+        {"decision": {"action": "click", "reason": "open"}},
+    ]
+    checkpoints = [
+        {"step_index": index, "action": "click" if index == 2 else "type", "reason": f"R{index}"}
+        for index in range(1, 7)
+    ]
+    path = tmp_path / "job.json"
+    path.write_text(json.dumps({"result": {"steps": steps}, "checkpoints": checkpoints}), encoding="utf-8")
+
+    await AgentJobStore(tmp_path).startup()
+
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert [checkpoint["reason"] for checkpoint in saved["checkpoints"]] == [
+        REDACTED_MARK,
+        "R2",
+        REDACTED_MARK,
+        REDACTED_MARK,
+        REDACTED_MARK,
+        "R6",
+    ]
+    assert saved["result"]["steps"][:4] == steps[:4]
+    assert saved["result"]["steps"][4] == {
+        "decision": {"action": "type", "text": REDACTED_MARK, "reason": REDACTED_MARK},
+        "execution": {"text_redacted": True},
+        "raw_text": None,
+    }
+    assert saved["result"]["steps"][5] == steps[5]

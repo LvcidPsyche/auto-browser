@@ -76,7 +76,7 @@ OVERRIDDEN_BY: dict[str, tuple[str, ...]] = {
 APPROVAL_FIELDS_SHOWN_OTHERWISE = frozenset({"action", "sensitive", "risk_category"})
 # What an approval does not bind (ApprovalStore._actions_match): the agent's account of the action.
 UNBOUND_FIELDS = frozenset({"reason", "confidence"})
-HIDDEN_REASON = "[REDACTED]"
+REDACTED_MARK = "[REDACTED]"
 
 
 def approval_reason(controller_reason: str | None, agent_reason: str | None) -> str:

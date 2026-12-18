@@ -1022,7 +1022,4 @@ async def _read_selected(page: Page, selector: str) -> Any:
     cancelled and left behind, not waited for.
     """
     reading = page.locator(selector).first.evaluate(DESCRIBE_TARGET_SCRIPT, _LABEL_CUT, timeout=READ_TIMEOUT_MS)
-    try:
-        return await within(reading, READ_TIMEOUT_MS / 1000)
-    except TimeoutError:
-        raise TimeoutError(f"the element did not answer within {READ_TIMEOUT_MS} ms") from None
+    return await within(reading, READ_TIMEOUT_MS / 1000)

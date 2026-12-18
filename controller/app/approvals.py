@@ -24,7 +24,7 @@ from .approval_backends import (
     SQLiteApprovalStore,
     UnreadableRecord,
 )
-from .approval_display import HIDDEN_REASON, UNBOUND_FIELDS, approval_provenance, approval_reason
+from .approval_display import REDACTED_MARK, UNBOUND_FIELDS, approval_provenance, approval_reason
 
 # The execution side moved to approval_execution.py; importers keep reaching it here.
 from .approval_execution import (
@@ -476,8 +476,8 @@ class ApprovalStore:
                     action = self._stored_action(record.action, field_read=record.field_read, already_stored=True)
                     reason = record.reason
                     if self._hides_reason(record.action, record.field_read, record.origin):
-                        action = action.model_copy(update={"reason": HIDDEN_REASON})
-                        reason = approval_reason(record.controller_reason, HIDDEN_REASON)
+                        action = action.model_copy(update={"reason": REDACTED_MARK})
+                        reason = approval_reason(record.controller_reason, REDACTED_MARK)
                     if action == record.action and reason == record.reason:
                         continue
                     updated = record.model_copy(update={"action": action, "reason": reason})
@@ -694,8 +694,8 @@ class ApprovalStore:
                 sentence = controller_reason or existing.controller_reason
                 desired_reason = existing.reason
                 if self._hides_reason(action, read, origin):
-                    desired_action = desired_action.model_copy(update={"reason": HIDDEN_REASON})
-                    desired_reason = approval_reason(sentence, HIDDEN_REASON)
+                    desired_action = desired_action.model_copy(update={"reason": REDACTED_MARK})
+                    desired_reason = approval_reason(sentence, REDACTED_MARK)
                 elif (
                     self._should_digest_action_text(existing.action, existing.field_read)
                     or sentence != existing.controller_reason
@@ -726,8 +726,8 @@ class ApprovalStore:
             now = utc_now()
             stored_action = self._stored_action(action, field_read=field_read)
             if self._hides_reason(action, field_read, origin):
-                stored_action = stored_action.model_copy(update={"reason": HIDDEN_REASON})
-                reason = HIDDEN_REASON
+                stored_action = stored_action.model_copy(update={"reason": REDACTED_MARK})
+                reason = REDACTED_MARK
             approval = ApprovalRecord(
                 id=uuid4().hex[:12],
                 session_id=session_id,
@@ -1377,7 +1377,7 @@ class ApprovalStore:
     def _hides_reason(
         self, action: BrowserActionDecision, field_read: ApprovalFieldRead, origin: ApprovalOrigin
     ) -> bool:
-        """Whether an approval keeps no reason of the agent's (HIDDEN_REASON): an action whose text is kept only as
+        """Whether an approval keeps no reason of the agent's (REDACTED_MARK): an action whose text is kept only as
         a digest, which that reason could quote."""
         return origin == "action" and self._should_digest_action_text(action, field_read)
 
