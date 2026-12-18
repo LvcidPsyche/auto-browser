@@ -329,7 +329,7 @@ class BrowserManager:
         logger.info("starting browser manager")
         await self.approvals.startup()
         await self.audit.startup()
-        # Once the audit store is up, so the pass's event reaches the half its listings read. No session is open yet.
+        # Once the audit store is up, so the pass's event reaches the half its listings read.
         await self.approvals.prune_decided()
         await self.witness.startup()
         if self.settings.witness_enabled:

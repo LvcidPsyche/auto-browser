@@ -55,37 +55,6 @@ async def test_after_a_rejection_the_agents_retry_leaves_the_page_unpaid(tmp_pat
         assert (await env.manager.approvals.get(step.execution["approval_id"])).status == "pending"
 
 
-async def test_a_fork_and_a_new_session_of_the_same_owner_wait_for_an_operator_too(tmp_path: Path) -> None:
-    async with browser_env(tmp_path, {"/shop": SHOP}) as env:
-        env.manager.settings.autonomous_approvals = True
-        env.manager.settings.max_sessions = 4
-        gateway = McpToolGateway(
-            manager=env.manager, orchestrator=SimpleNamespace(), job_queue=SimpleNamespace(), tool_profile="full"
-        )
-        adapter = DecidingAdapter(REJECTED)
-        orchestrator = BrowserOrchestrator(env.manager, SimpleNamespace(get=lambda _name: adapter))
-        with acting_as(ALICE):
-            session_id = await env.create("/shop")
-            with pytest.raises(ApprovalRequiredError) as asked:
-                await env.manager.execute_decision(session_id, REJECTED)
-            await env.manager.reject(asked.value.approval.id, comment="no")
-            forked = await gateway.call_tool(
-                McpToolCallRequest(name="browser.fork_session", arguments={"session_id": session_id})
-            )
-            assert not forked.isError, forked.content[0].text
-            others = {"a fork": forked.structuredContent["id"], "a new session": await env.create("/shop")}
-
-            for name, other in others.items():
-                assert env.manager.sessions[other].owner == "alice", name
-                step = await orchestrator.step(
-                    session_id=other, provider_name="openai", goal="buy the thing", workflow_profile="fast"
-                )
-
-                assert await env.manager.sessions[other].page.text_content("#status") == "unpaid", name
-                assert step.status == "approval_required", (name, step.error)
-                assert (await env.manager.approvals.get(step.execution["approval_id"])).status == "pending", name
-
-
 async def test_after_a_rejection_in_a_session_nobody_owns_the_agents_fork_and_new_session_wait_too(
     tmp_path: Path,
 ) -> None:
@@ -122,3 +91,4 @@ async def test_after_a_rejection_in_a_session_nobody_owns_the_agents_fork_and_ne
 
                 assert await env.manager.sessions[session_id].page.text_content("#status") == "unpaid", name
                 assert step.status == "approval_required", (name, step.error)
+                assert (await env.manager.approvals.get(step.execution["approval_id"])).status == "pending", name

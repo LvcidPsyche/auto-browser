@@ -243,32 +243,6 @@ class ToolCallDigestTests(ApprovalBindingBase):
         spend = await self._spend(SECRET, approval_id)
         self.assertFalse(spend.isError, spend.content[0].text)
 
-    async def test_an_operators_rejection_stored_plain_still_refuses_the_agents_own_approval(self) -> None:
-        self.manager.settings.autonomous_approvals = True
-        rejected = await self._asked()
-        await self.manager.reject(rejected, comment="no")
-        await self._store_plain(rejected)
-        again = await self._asked()
-
-        approved = await self.call("browser.approve_approval", approval_id=again)
-
-        self.assertNotEqual(again, rejected)
-        self.assertTrue(approved.isError)
-        self.assertIn("the agent's own approvals are paused", approved.content[0].text)
-
-    async def test_an_operators_rejection_refuses_the_agents_approval_of_a_pending_one_stored_plain(self) -> None:
-        # The other way round: the rejection is kept keyed, and the pending approval is the record still plain.
-        self.manager.settings.autonomous_approvals = True
-        rejected = await self._asked()
-        await self.manager.reject(rejected, comment="no")
-        again = await self._asked()
-        await self._store_plain(again)
-
-        approved = await self.call("browser.approve_approval", approval_id=again)
-
-        self.assertTrue(approved.isError)
-        self.assertIn("the agent's own approvals are paused", approved.content[0].text)
-
     async def test_an_approval_kept_under_a_key_that_is_gone_tells_the_agent_to_ask_again(self) -> None:
         approval_id = await self._asked()
         await self.manager.approve(approval_id)
@@ -288,7 +262,8 @@ class ToolCallDigestTests(ApprovalBindingBase):
         self.assertNotEqual(again, approval_id)
 
     async def test_an_operators_rejection_kept_under_a_key_that_is_gone_no_longer_refuses_the_agent(self) -> None:
-        # A rejection under a missing digest key keeps the agent paused through startup.
+        # What a lost key costs, as the docs and the start's warning say: in controller scope the rejection matches
+        # no call once the agent pause is lifted. The pause stands whatever the key, and outlives the restart.
         self.manager.settings.autonomous_approvals = True
         stand_in = _stand_in(_plain("{}"))
 

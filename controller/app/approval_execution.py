@@ -142,7 +142,8 @@ def effect_started() -> None:
 
 
 def tool_call_effect_started() -> None:
-    """Check a governed tool call's holds at its effect.
+    """Check a governed tool call's holds at its effect: called by locked_read once it holds the session lock.
+
     A call flagged by the agent pause is refused with its approval spent.
     """
     _start_effect(

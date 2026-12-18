@@ -31,7 +31,8 @@ from tests.test_browser_manager_create_session import _settings
 from tests.test_orchestrator import StaticRegistry
 
 SESSION = "session-1"
-CLICK = {"action": "click", "reason": "save", "element_id": "op-0123456789abcdef01234567", "risk_category": "write"}
+ELEMENT_ID = "op-0123456789abcdef01234567"  # well formed: a malformed id is refused before the target read
+CLICK = {"action": "click", "reason": "save", "element_id": ELEMENT_ID, "risk_category": "write"}
 
 
 class FakePage:
@@ -41,29 +42,35 @@ class FakePage:
         return "Example"
 
 
+def _manager_with_a_session(root: Path) -> BrowserManager:
+    """A manager with one session on a fake page; its click is mocked, and its target read finds a harmless button."""
+    manager = BrowserManager(_settings(root))
+    artifact_dir = Path(manager.settings.artifact_root) / SESSION
+    artifact_dir.mkdir(parents=True)
+    manager.sessions[SESSION] = BrowserSession(
+        id=SESSION,
+        name=SESSION,
+        created_at=datetime.now(UTC),
+        context=object(),  # type: ignore[arg-type]
+        page=FakePage(),  # type: ignore[arg-type]
+        artifact_dir=artifact_dir,
+        auth_dir=artifact_dir / "auth",
+        upload_dir=artifact_dir / "uploads",
+        takeover_url="http://127.0.0.1:6080/vnc.html",
+        trace_path=artifact_dir / "trace.zip",
+    )
+    manager.click = AsyncMock(return_value={"action": "click"})  # type: ignore[method-assign]
+    manager.element_ids.evaluate = AsyncMock(  # type: ignore[method-assign]
+        return_value={"tag": "button", "type": "button", "labels": ["Open"]}
+    )
+    return manager
+
+
 class ForceGovernedTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
-        self.settings = _settings(Path(self.tmp.name))
-        self.manager = BrowserManager(self.settings)
-        artifact_dir = Path(self.settings.artifact_root) / SESSION
-        artifact_dir.mkdir(parents=True)
-        self.manager.sessions[SESSION] = BrowserSession(
-            id=SESSION,
-            name=SESSION,
-            created_at=datetime.now(UTC),
-            context=object(),  # type: ignore[arg-type]
-            page=FakePage(),  # type: ignore[arg-type]
-            artifact_dir=artifact_dir,
-            auth_dir=artifact_dir / "auth",
-            upload_dir=artifact_dir / "uploads",
-            takeover_url="http://127.0.0.1:6080/vnc.html",
-            trace_path=artifact_dir / "trace.zip",
-        )
-        self.manager.click = AsyncMock(return_value={"action": "click"})  # type: ignore[method-assign]
-        self.manager.element_ids.evaluate = AsyncMock(  # type: ignore[method-assign]
-            return_value={"tag": "button", "type": "button", "labels": ["Open"]}
-        )
+        self.manager = _manager_with_a_session(Path(self.tmp.name))
+        self.settings = self.manager.settings
         self.delete = AsyncMock(return_value=True)
         self.manager.memory = SimpleNamespace(delete=self.delete)  # type: ignore[assignment]
         self.gateway = McpToolGateway(
@@ -187,7 +194,7 @@ class WritingAdapter:
             provider="openai",
             model="test-model",
             decision=BrowserActionDecision(
-                action="click", reason="Save the form", element_id="op-0123456789abcdef01234567", risk_category="write"
+                action="click", reason="Save the form", element_id=ELEMENT_ID, risk_category="write"
             ),
             usage=None,
             raw_text="{}",
@@ -199,26 +206,8 @@ class ForceGovernedAgentLoopTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
-        self.settings = _settings(Path(self.tmp.name))
-        self.manager = BrowserManager(self.settings)
-        artifact_dir = Path(self.settings.artifact_root) / SESSION
-        artifact_dir.mkdir(parents=True)
-        self.manager.sessions[SESSION] = BrowserSession(
-            id=SESSION,
-            name=SESSION,
-            created_at=datetime.now(UTC),
-            context=object(),  # type: ignore[arg-type]
-            page=FakePage(),  # type: ignore[arg-type]
-            artifact_dir=artifact_dir,
-            auth_dir=artifact_dir / "auth",
-            upload_dir=artifact_dir / "uploads",
-            takeover_url="http://127.0.0.1:6080/vnc.html",
-            trace_path=artifact_dir / "trace.zip",
-        )
-        self.manager.click = AsyncMock(return_value={"action": "click"})  # type: ignore[method-assign]
-        self.manager.element_ids.evaluate = AsyncMock(  # type: ignore[method-assign]
-            return_value={"tag": "button", "type": "button", "labels": ["Open"]}
-        )
+        self.manager = _manager_with_a_session(Path(self.tmp.name))
+        self.settings = self.manager.settings
         self.manager.observe = AsyncMock(return_value={"url": "https://example.com"})  # type: ignore[method-assign]
         self.adapter = WritingAdapter()
         self.orchestrator = BrowserOrchestrator(self.manager, StaticRegistry(self.adapter))

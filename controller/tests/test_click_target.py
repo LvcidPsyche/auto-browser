@@ -823,12 +823,6 @@ class ReadClickTargetTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0)
         self.assertEqual(page.left, 1)
 
-    async def test_a_selector_read_error_refuses_classification(self) -> None:
-        for answer in (PlaywrightError("Unexpected token"), PlaywrightTimeoutError("Timeout 2000ms exceeded.")):
-            with self.subTest(answer=answer), self.assertRaises(BrowserActionError) as stopped:
-                await self._read(AsyncMock(), _Page(answer), selector="##")
-            self.assertEqual(stopped.exception.code, "target_classification_failed")
-
     async def test_a_cancelled_click_takes_its_read_with_it(self) -> None:
         page = _Page(NEVER)
         reading = asyncio.ensure_future(self._read(AsyncMock(), page, selector="text=Delete account"))
@@ -870,6 +864,7 @@ class ReadClickTargetTests(unittest.IsolatedAsyncioTestCase):
             ({"x": 10.0, "y": 20.0}, BrowserActionError(page_text, code=PAGE_NOT_RESPONDING), "BrowserActionError"),
             ({"x": 10.0, "y": 20.0}, PlaywrightError(page_text), "Error"),
             ({"selector": "text=Gone"}, PlaywrightTimeoutError(page_text), "TimeoutError"),
+            ({"selector": "##"}, PlaywrightError(page_text), "Error"),
         ):
             with self.subTest(failure=failure):
                 element_ids = AsyncMock()
@@ -877,13 +872,14 @@ class ReadClickTargetTests(unittest.IsolatedAsyncioTestCase):
 
                 with (
                     self.assertLogs("app.browser.click_target", level=logging.DEBUG) as logged,
-                    self.assertRaises(BrowserActionError),
+                    self.assertRaises(BrowserActionError) as stopped,
                 ):
                     await self._read(element_ids, _Page(failure), **fields)
 
-                levels = [record.levelno for record in logged.records]
-                self.assertEqual(levels, [logging.INFO])
-                info = next(record for record in logged.records if record.levelno == logging.INFO).getMessage()
+                self.assertEqual(stopped.exception.code, "target_classification_failed")
+
+                self.assertEqual([record.levelno for record in logged.records], [logging.INFO])
+                info = logged.records[0].getMessage()
                 self.assertIn("session-7", info)
                 self.assertIn(kind, info)
                 self.assertIn("click labelled read", info)

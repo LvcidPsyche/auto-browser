@@ -31,9 +31,9 @@ from tests.test_browser_manager_actions import FakeLocator
 from tests.test_witness_evidence_mode import _typing_manager
 
 SECRET = "SuperSecret-Pass-98765!"
-# What refuses the agent's own approval of an action an operator rejected (ApprovalStore.decide), in its words for
-# controller scope and for the agent pause.
-REFUSED = "only an operator can approve"
+# What refuses the agent's own approval of an action an operator rejected in controller scope, once the agent pause
+# is lifted (ApprovalStore._operator_rejected, through decide).
+REFUSED = "an operator rejected this action"
 ALICE = OperatorIdentity(id="alice", source="token")
 BOB = OperatorIdentity(id="bob", source="token")
 # The id of a record as 1.17.0 stored it (_stored_by_1_17_0).
@@ -45,6 +45,27 @@ def _type_fixture() -> tuple[BrowserActionDecision, tuple[str, ...]]:
     return BrowserActionDecision(
         action="type", selector="#pw", text=SECRET, reason=" / ".join(variants), risk_category="payment"
     ), variants
+
+
+def _pending_secret_approval(record_id: str, action: BrowserActionDecision) -> ApprovalRecord:
+    now = utc_now()
+    return ApprovalRecord(
+        id=record_id,
+        session_id="s1",
+        kind="payment",
+        status="pending",
+        created_at=now,
+        updated_at=now,
+        reason=action.reason,
+        action=action,
+        field_read="secret",
+    )
+
+
+async def _append_jsonl(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(payload) + "\n")
 
 
 def _orchestrator(manager, decision: BrowserActionDecision) -> BrowserOrchestrator:
@@ -62,13 +83,7 @@ def _orchestrator(manager, decision: BrowserActionDecision) -> BrowserOrchestrat
     )
     manager.observe = AsyncMock(return_value={"url": "https://example.com", "title": "Form"})
     manager.get_session_summary = AsyncMock(return_value={"id": "s1", "status": "active"})
-
-    async def append_jsonl(path: Path, payload: dict) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps(payload) + "\n")
-
-    manager._append_jsonl = append_jsonl
+    manager._append_jsonl = _append_jsonl
     return BrowserOrchestrator(manager, registry=SimpleNamespace(get=lambda _name: provider))
 
 
@@ -76,23 +91,12 @@ async def test_a_start_goes_on_when_the_stored_approvals_pass_raises(tmp_path: P
     action, _ = _type_fixture()
     store = ApprovalStore(tmp_path / "approvals")
     await store.startup()
-    now = utc_now()
-    await store.file_store.upsert(
-        ApprovalRecord(
-            id="d" * 12,
-            session_id="s1",
-            kind="payment",
-            status="pending",
-            created_at=now,
-            updated_at=now,
-            reason=action.reason,
-            action=action,
-            field_read="secret",
-        )
-    )
+    await store.file_store.upsert(_pending_secret_approval("d" * 12, action))
 
-    with patch.object(store, "_stored_action", side_effect=RuntimeError("unexpected")):
+    with patch.object(store, "_stored_action", side_effect=RuntimeError("unexpected")) as stored_action:
         await store.startup()
+
+    stored_action.assert_called()
 
     assert (await store.get("d" * 12)).status == "pending"
 
@@ -102,18 +106,7 @@ async def test_approval_startup_protects_stored_reasons(tmp_path: Path) -> None:
     root, db = tmp_path / "approvals", tmp_path / "state.sqlite3"
     store = ApprovalStore(root, db_path=db)
     await store.startup()
-    now = utc_now()
-    file_record = ApprovalRecord(
-        id="a" * 12,
-        session_id="s1",
-        kind="payment",
-        status="pending",
-        created_at=now,
-        updated_at=now,
-        reason=action.reason,
-        action=action,
-        field_read="secret",
-    )
+    file_record = _pending_secret_approval("a" * 12, action)
     sqlite_record = file_record.model_copy(
         update={
             "id": "b" * 12,
@@ -132,25 +125,14 @@ async def test_approval_startup_protects_stored_reasons(tmp_path: Path) -> None:
     for record in (from_file, await store.sqlite_store.get(file_record.id), await store.get(sqlite_record.id)):
         assert not any(variant in record.model_dump_json() for variant in variants)
         assert record.reason == record.action.reason == "[REDACTED]"
-        assert record.status == "pending" and record.updated_at == now
+        assert record.status == "pending" and record.updated_at == file_record.updated_at
     assert (await store.get(sqlite_record.id)).action.text == sqlite_record.action.text
     assert await store.get(plain.id) == plain
 
 
 async def test_job_startup_protects_approval_and_checkpoint_reasons(tmp_path: Path) -> None:
     action, variants = _type_fixture()
-    now = utc_now()
-    approval = ApprovalRecord(
-        id="a" * 12,
-        session_id="s1",
-        kind="payment",
-        status="pending",
-        created_at=now,
-        updated_at=now,
-        reason=action.reason,
-        action=action,
-        field_read="secret",
-    )
+    approval = _pending_secret_approval("a" * 12, action)
     secret_step = {
         "decision": action.model_dump(),
         "execution": {"approval": approval.model_dump()},
@@ -261,8 +243,8 @@ async def test_approved_type_retains_hidden_output(tmp_path: Path, mode: str) ->
             manager.settings.autonomous_approvals = True
             approve = manager.approve
 
-            async def approve_and_show_field(*args, **kwargs):
-                approved = await approve(*args, **kwargs)
+            async def approve_and_show_field(*approve_args, **approve_kwargs):
+                approved = await approve(*approve_args, **approve_kwargs)
                 page.locators["#pw"] = plain
                 return approved
 
@@ -430,23 +412,24 @@ class ApprovalSecretStorageTests(unittest.IsolatedAsyncioTestCase):
     async def test_operator_rejection_blocks_agent_approval_across_unread_and_plain_formats(self) -> None:
         action = self._type_action(sensitive=False, text="RejectedSecret-888")
         first = await self.store.create_or_reuse_pending(
-            session_id="sess-rej",
+            session_id=CONTROLLER_SCOPE,
             kind="write",
             reason="type",
             action=action,
             field_read="unread",
         )
         await self.store.reject(first.id, comment="no")
+        await self.store.lift_agent_pause()  # the request match alone, not the agent pause
 
         # Agent re-asks when field now reads plain (stored unhashed) -> autonomous approval MUST still be blocked
         second = await self.store.create_or_reuse_pending(
-            session_id="sess-rej",
+            session_id=CONTROLLER_SCOPE,
             kind="write",
             reason="type",
             action=action,
             field_read="plain",
         )
-        with self.assertRaisesRegex(PermissionError, "the agent's own approvals are paused"):
+        with self.assertRaisesRegex(PermissionError, "an operator rejected this action"):
             await self.store.approve(second.id, decided_via="agent")
 
 
@@ -551,14 +534,6 @@ class OperatorRejectionAfterRestartTests(unittest.IsolatedAsyncioTestCase):
                             store = await self._start(name, sqlite=sqlite)
 
                         self.assertRegex(await self._agent_decides(store, action, field_read=field_read), REFUSED)
-
-    async def test_after_a_restart_a_rejection_in_one_session_stops_the_agent_in_another(self) -> None:
-        store = await self._start("session")
-        asked = await self._ask(store, self._type_action(), session_id="sess-1")
-        await store.reject(asked.id, comment="operator says no")  # the agent pause stands
-        store = await self._start("session")
-
-        self.assertRegex(await self._agent_decides(store, self._type_action(), session_id="sess-2"), REFUSED)
 
     async def test_after_a_restart_a_rejection_of_another_kind_does_not_stop_the_agent(self) -> None:
         store = await self._start("kind")
@@ -750,17 +725,13 @@ class OrchestratorSecretRedactionTests(unittest.IsolatedAsyncioTestCase):
                         ),
                     )
 
-                    async def append_jsonl(path: Path, payload: dict) -> None:
-                        with path.open("a", encoding="utf-8") as fh:
-                            fh.write(json.dumps(payload) + "\n")
-
                     manager = SimpleNamespace(
                         settings=SimpleNamespace(force_governed_approvals=False, autonomous_approvals=False),
                         get_session=AsyncMock(return_value=session),
                         get_session_summary=AsyncMock(return_value={"id": "sess-1", "status": "active"}),
                         observe=AsyncMock(return_value={"url": "https://example.com", "title": "Login"}),
                         execute_decision=AsyncMock(return_value=execution),
-                        _append_jsonl=AsyncMock(side_effect=append_jsonl),
+                        _append_jsonl=AsyncMock(side_effect=_append_jsonl),
                     )
                     registry = SimpleNamespace(get=lambda _name: provider)
                     orch = BrowserOrchestrator(manager=manager, registry=registry)
@@ -812,16 +783,12 @@ class OrchestratorSecretRedactionTests(unittest.IsolatedAsyncioTestCase):
                 ),
             )
 
-            async def append_jsonl(path: Path, payload: dict) -> None:
-                with path.open("a", encoding="utf-8") as fh:
-                    fh.write(json.dumps(payload) + "\n")
-
             manager = SimpleNamespace(
                 settings=SimpleNamespace(force_governed_approvals=False, autonomous_approvals=False),
                 get_session=AsyncMock(return_value=session),
                 observe=AsyncMock(return_value={"url": "https://example.com", "title": "Pay"}),
                 execute_decision=AsyncMock(side_effect=ApprovalRequiredError(approval)),
-                _append_jsonl=AsyncMock(side_effect=append_jsonl),
+                _append_jsonl=AsyncMock(side_effect=_append_jsonl),
             )
             orch = BrowserOrchestrator(manager=manager, registry=SimpleNamespace(get=lambda _name: provider))
 

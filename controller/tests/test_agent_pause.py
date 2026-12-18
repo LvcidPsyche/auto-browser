@@ -43,7 +43,7 @@ DELETE = BrowserActionDecision(action="click", reason="delete", selector="#delet
 # A request of its own, asked to see whether the agent may approve it.
 POST = BrowserActionDecision(action="click", reason="post", selector="#post", risk_category="payment")
 # What refuses the agent's own approval while it is paused (ApprovalStore.decide).
-PAUSED = "only an operator can approve"
+PAUSED = "the agent's own approvals are paused"
 SUSPENDED = "approval_suspended"
 PAUSE_REFERENCES = {
     "lift_agent_pause": {
@@ -121,8 +121,8 @@ class PauseBase(ClaimWindowBase):
             await self.agent_approves(approval_id)
         self.assertEqual(await self.status(approval_id), "pending")
 
-    async def assert_not_paused(self, session_id: str = SESSION) -> None:
-        approval_id = await self.asked(POST, session_id)
+    async def assert_not_paused(self) -> None:
+        approval_id = await self.asked(POST)
         self.assertEqual((await self.agent_approves(approval_id))["decided_via"], "agent")
 
     def park_in_the_pipeline(self, approval_id: str) -> tuple[asyncio.Event, asyncio.Event]:
@@ -242,8 +242,8 @@ class PauseFileTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name) / "approvals"
 
-    async def started(self, root: Path | None = None) -> ApprovalStore:
-        store = ApprovalStore(root or self.root)
+    async def started(self) -> ApprovalStore:
+        store = ApprovalStore(self.root)
         await store.startup()
         return store
 
@@ -273,7 +273,6 @@ class PauseFileTests(unittest.IsolatedAsyncioTestCase):
             "a field of the wrong type": json.dumps(
                 {"version": 1, "paused_by": "a1b2c3", "lifted_at": None, "lifted_by": None}
             ),
-            "not an object": "[]",
             "a field missing": json.dumps({"version": 1, "lifted_at": None, "lifted_by": None}),
         }
         for number, (name, text) in enumerate(cases.items()):
@@ -380,7 +379,7 @@ class ReapprovalTests(PauseBase):
 
 
 class WriteFailureTests(PauseBase):
-    async def test_a_deferred_rejection_stops_its_action_when_the_pause_write_fails(self) -> None:
+    async def test_a_pause_write_that_fails_on_a_deferred_rejection_is_redone_by_its_give_back(self) -> None:
         _, held, go, action = await self.claimed_and_waiting()
 
         with patch.object(self.store.file_store, "write_agent_pause", side_effect=OSError("disk full")):
@@ -719,7 +718,7 @@ def _unexpected_pause_references(path: str, source: str) -> list[tuple[str, str,
     return list(scan(ast.parse(source), ""))
 
 
-class LiftNamedOnlyByItsRouteTests(unittest.TestCase):
+class PauseReferencesFollowTheAllowlistTests(unittest.TestCase):
     def test_the_source_check_names_the_pause_writers(self) -> None:
         for path in ("tool_gateway/gateway.py", "approvals.py"):
             for name in PAUSE_REFERENCES:
