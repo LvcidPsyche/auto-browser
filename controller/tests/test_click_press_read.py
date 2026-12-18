@@ -46,6 +46,7 @@ from app.browser.services.actions import (
     BrowserActionService,
     _Budget,
 )
+from app.models import BrowserActionDecision
 
 DELETE = {"tag": "button", "type": "submit", "role": "", "submits": False, "labels": ["", "Delete account"]}
 PAY = {"tag": "div", "type": "", "role": "button", "submits": False, "labels": ["Pay now"]}
@@ -124,17 +125,49 @@ async def test_what_is_no_button_of_the_table_is_pressed(answer: Any) -> None:
     "failure",
     [BrowserActionError("Delete account <b>now</b>", code=PAGE_NOT_RESPONDING), RuntimeError("Delete account")],
 )
-async def test_what_cannot_be_read_is_pressed_and_logged_without_the_pages_text(
-    failure: Exception, caplog: pytest.LogCaptureFixture
-) -> None:
+async def test_a_press_read_error_is_refused_and_logged(failure: Exception, caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG, logger="app.browser.click_target")
 
-    with reading_presses("click", "read", None):
+    with reading_presses("click", "read", None), pytest.raises(BrowserActionError) as stopped:
         await _read(_ids(failure))
 
+    assert stopped.value.code == "target_classification_failed"
     info = [record.getMessage() for record in caplog.records if record.levelno == logging.INFO]
     assert len(info) == 1 and "session-7" in info[0] and type(failure).__name__ in info[0]
     assert "Delete account" not in info[0]
+
+
+@pytest.mark.parametrize("phase", ["target", "press"])
+@pytest.mark.parametrize(
+    "failure", [PlaywrightError("read failed"), TimeoutError("read timed out")], ids=["read-error", "timeout"]
+)
+async def test_classification_failure_stops_the_action(phase: str, failure: Exception) -> None:
+    page = SimpleNamespace(mouse=SimpleNamespace(down=AsyncMock(), up=AsyncMock()))
+    session = SimpleNamespace(id="test-session", page=page)
+    reads = [failure] if phase == "target" else [CLOSE, failure]
+    manager = SimpleNamespace(
+        get_session=AsyncMock(return_value=session),
+        element_ids=SimpleNamespace(evaluate=AsyncMock(side_effect=reads)),
+    )
+    service = BrowserActionService(manager)
+    action = BrowserActionDecision(action="click", reason="Open help", risk_category="read", x=20, y=40)
+
+    async def press(*args, **kwargs) -> dict:
+        await service.press_mouse(session, 20, 40)
+        return {"ok": True}
+
+    with (
+        patch.object(service, "_dispatch_decision", side_effect=press) as dispatch,
+        patch("asyncio.sleep", new=AsyncMock()),
+        pytest.raises(BrowserActionError, match="Observe the page again and retry") as stopped,
+    ):
+        await service.execute_decision(session.id, action)
+
+    assert stopped.value.code == "target_classification_failed"
+    assert stopped.value.retryable is True
+    assert dispatch.await_count == (0 if phase == "target" else 1)
+    page.mouse.down.assert_not_awaited()
+    page.mouse.up.assert_not_awaited()
 
 
 def _service(under_the_pointer: Any) -> tuple[BrowserActionService, SimpleNamespace, list[str]]:

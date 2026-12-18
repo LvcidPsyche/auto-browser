@@ -538,7 +538,7 @@ async def test_a_selector_in_any_dialect_the_click_accepts_is_read(tmp_path: Pat
         assert await _title(env, session_id) == "start"
 
 
-async def test_a_selector_that_matches_nothing_is_not_classified_and_fails_as_the_click_does(tmp_path: Path) -> None:
+async def test_a_missing_selector_stops_the_click_at_classification(tmp_path: Path) -> None:
     async with browser_env(tmp_path, {"/": PAGE}) as env:
         session_id = await env.create("/")
         loop = asyncio.get_running_loop()
@@ -547,9 +547,8 @@ async def test_a_selector_that_matches_nothing_is_not_classified_and_fails_as_th
         with pytest.raises(BrowserActionError) as failed:
             await env.manager.execute_decision(session_id, _click("read", selector="text=No such button"))
 
-        # The read gives up after READ_TIMEOUT_MS, and the click then waits its own ACTION_TIMEOUT_MS (3 s here).
-        assert not isinstance(failed.value, ApprovalRequiredError)
-        assert loop.time() - started < (READ_TIMEOUT_MS + 3000) / 1000 + 3
+        assert failed.value.code == "target_classification_failed"
+        assert loop.time() - started < READ_TIMEOUT_MS / 1000 + 3
         assert await env.manager.approvals.list() == []
         assert await _title(env, session_id) == "start"
 
@@ -898,36 +897,44 @@ async def test_a_read_labelled_form_submit_runs_recorded_as_write(
         assert await env.manager.approvals.list() == []
 
 
-async def test_a_read_the_page_does_not_answer_does_not_stop_the_click(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("phase", ["target", "press"])
+async def test_a_classification_timeout_stops_the_click(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str
 ) -> None:
     async with browser_env(tmp_path, {"/": PAGE}) as env:
         session_id = await env.create("/")
-        delete = await env.element(session_id, "Delete account")
+        close = await env.element(session_id, "Close")
         evaluate = env.manager.element_ids.evaluate
         bounds: list[tuple[int, int, bool]] = []
 
         async def hung_read(page, script, arg=None, *, timeout_ms=None, setup_timeout_ms=None, keep_session=False):
             if script != CLICK_TARGET_SCRIPT:
                 return await evaluate(page, script, arg, timeout_ms=timeout_ms, setup_timeout_ms=setup_timeout_ms)
-            # What the world raises once a message's deadline passes with no answer (element_world.py).
             bounds.append((timeout_ms, setup_timeout_ms, keep_session))
-            await asyncio.sleep(0.2)
+            if phase == "press" and len(bounds) == 1:
+                return await evaluate(
+                    page,
+                    script,
+                    arg,
+                    timeout_ms=timeout_ms,
+                    setup_timeout_ms=setup_timeout_ms,
+                    keep_session=keep_session,
+                )
             raise BrowserActionError("The page did not answer", code=PAGE_NOT_RESPONDING, retryable=False)
 
         monkeypatch.setattr(env.manager.element_ids, "evaluate", hung_read)
 
-        # Unread, the click runs as labelled, and reports for itself what becomes of it.
-        await asyncio.wait_for(
-            env.manager.execute_decision(session_id, _click("read", element_id=delete["element_id"])), 20
-        )
+        with pytest.raises(BrowserActionError) as stopped:
+            await asyncio.wait_for(
+                env.manager.execute_decision(session_id, _click("read", element_id=close["element_id"])), 20
+            )
 
-        # Asked before the decision, and once more at the press, for less long: the pointer is waiting there.
-        assert bounds == [
-            (READ_TIMEOUT_MS, READ_TIMEOUT_MS, True),
-            (PRESS_READ_TIMEOUT_MS, PRESS_READ_TIMEOUT_MS, True),
-        ]
-        assert await _title(env, session_id) == "DELETED"
+        assert stopped.value.code == "target_classification_failed"
+        expected = [(READ_TIMEOUT_MS, READ_TIMEOUT_MS, True)]
+        if phase == "press":
+            expected.append((PRESS_READ_TIMEOUT_MS, PRESS_READ_TIMEOUT_MS, True))
+        assert bounds == expected
+        assert await _title(env, session_id) == "start"
         assert await env.manager.approvals.list() == []
 
 

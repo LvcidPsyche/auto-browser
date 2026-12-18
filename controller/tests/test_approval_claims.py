@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 from fastapi import FastAPI
@@ -719,11 +719,13 @@ class ReceiptStatusTests(SpendBase):
 
     async def run_plain(self, approval_id: str, *, fails: bool) -> dict[str, Any]:
         self.page.url = OFF_LIST_URL if fails else START_URL
-        if fails:
-            with self.assertRaises(BrowserActionError):
+        target = {"tag": "button", "type": "button", "labels": ["Open"]}
+        with patch.object(self.manager.element_ids, "evaluate", new=AsyncMock(return_value=target)):
+            if fails:
+                with self.assertRaises(BrowserActionError):
+                    await self.manager.execute_decision(SESSION, self.PLAIN, approval_id=approval_id)
+            else:
                 await self.manager.execute_decision(SESSION, self.PLAIN, approval_id=approval_id)
-        else:
-            await self.manager.execute_decision(SESSION, self.PLAIN, approval_id=approval_id)
         return (await self.receipt())["approval"]
 
     async def test_an_id_nothing_claimed_has_no_status_in_the_receipt(self) -> None:

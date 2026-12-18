@@ -6,9 +6,8 @@ the page it acts on, and text on the page can steer it to call a click on "Delet
 the approval decision, a click so labelled has its target read: a button with a line of its label starting with a
 phrase of CLICK_LABEL_PHRASES is recorded with that phrase's kind, and asks for approval as an honest label does,
 with a reason that says the controller chose the kind (classified_reason); a form's submit button labelled
-``read`` is recorded as ``write``, which the fast profile does not ask about. A type is read the same way: it puts
-the caret in its target by a press on it. A target that is not there, or cannot be read (a page that does not
-answer, which is logged at info), changes nothing: the action goes on as labelled, to succeed or fail by itself.
+``read`` is recorded as ``write``, which the fast profile does not ask about. Clicks and types stop if a
+classification read fails.
 
 The target is found as the click will find it. One named by element id or by a point is read in the controller's
 isolated world (element_world.py), where no page script runs; a point is followed through open shadow roots and
@@ -861,42 +860,33 @@ def _said_in_full_elsewhere(label: str, labels: list[str]) -> bool:
 def classified_reason(
     kind: RiskCategory,
     label: RiskCategory | None,
-    agent_reason: str,
     action: str = "click",
     *,
     at_the_press: bool = False,
 ) -> str:
-    """The reason of the approval a click (or a type) asks for when its target, not its label, gave it ``kind``.
-
-    Asked with the agent's reason alone, the operator read the account of the model that was steered ("opening the
-    help panel") beside a kind of ``destructive``, and nothing said who chose the kind. The controller's sentence
-    comes first, short enough for what a short account of an approval shows (APPROVAL_SUMMARY_CUT), and the
-    agent's reason follows, named as the agent's. Nothing read from the page is in it.
-
-    ``at_the_press``: the kind was read under the pointer, where the press would land, and the action names
-    something else (a wrapper, a point): the sentence says so, beside a summary that names what the action named.
-    """
+    """Describe the kind the controller read from the target or the press point."""
     what = "click" if action == "click" else f"{action} action"
     read = f"what this {what} would press" if at_the_press else f"this {what}'s target"
-    return (
-        f'The controller reads {read} as a button of kind "{kind}"; '
-        f'the agent labelled the {what} "{label}". The agent\'s reason: {agent_reason}'
-    )
+    return f'The controller reads {read} as a button of kind "{kind}"; the agent labelled the {what} "{label}".'
+
+
+class TargetClassificationFailed(BrowserActionError):
+    def __init__(self, action: str) -> None:
+        super().__init__(
+            "Could not classify the page target. Observe the page again and retry.",
+            code="target_classification_failed",
+            action=action,
+            status_code=409,
+            retryable=True,
+        )
 
 
 async def read_click_target(
     element_ids: ElementIds, page: Page, decision: BrowserActionDecision, *, session_id: str
 ) -> Any:
-    """What the press ``decision`` makes (a click's, or a type's on its target) would land on, as
-    DESCRIBE_TARGET_SCRIPT answers, or None when it cannot be read. The target is named as the action names it: an
-    element id, else a selector, else a point.
-
-    A read that fails is logged at info, by session and by the kind of failure, since the action then goes on as
-    labelled: without the line nothing tells one that was read and found harmless from one that was not read. The
-    failure's text goes to debug only: it can hold text of the page.
-    """
+    """Read the action's target by element ID, selector or point. Refuse the action on a read error."""
+    element_id = target_element_id(selector=decision.selector, element_id=decision.element_id)
     try:
-        element_id = target_element_id(selector=decision.selector, element_id=decision.element_id)
         if decision.selector and not element_id:
             return await _read_selected(page, decision.selector)
         arg: dict[str, Any] = {"elementId": element_id} if element_id else {"x": decision.x, "y": decision.y}
@@ -910,22 +900,14 @@ async def read_click_target(
             keep_session=True,
         )
     except Exception as exc:
-        # "Goes on", not "runs": a target that cannot be read may not be there for the action either.
         logger.info(
-            "session %s: the target of a %s labelled %s could not be read (%s); it goes on as labelled, unclassified",
+            "Session %s stopped %s labelled %s after a target read error (%s)",
             session_id,
             decision.action,
             decision.risk_category,
             type(exc).__name__,
         )
-        logger.debug(
-            "session %s: reading the target of a %s failed with: %s: %s",
-            session_id,
-            decision.action,
-            type(exc).__name__,
-            error_text_for_log(exc),
-        )
-        return None
+        raise TargetClassificationFailed(decision.action) from None
 
 
 async def same_element_at(
@@ -1004,15 +986,7 @@ class PressNeedsApproval(BrowserActionError):
 async def refuse_press_not_asked_about(
     element_ids: ElementIds, page: Page, x: float, y: float, *, session_id: str
 ) -> None:
-    """Read what is under the pointer at (x, y), where the mouse is about to go down, and refuse the press
-    (PressNeedsApproval) when it is a button of a kind of the table the action under way has no approval for.
-
-    The read before the approval decision describes the element the action names, as the page stood then. The
-    press lands on what is under the pointer: the button that fills a wrapper the action named, or one the page
-    showed as the pointer arrived (a row's "Delete", shown while the pointer is over the row). Outside
-    reading_presses nothing is read. What cannot be read is pressed, as a target that cannot be read goes on, and
-    is logged the same way.
-    """
+    """Read the press point and refuse the press on a read error or a kind that needs approval."""
     reading = _PRESS_READ.get()
     if reading is None:
         return
@@ -1027,20 +1001,13 @@ async def refuse_press_not_asked_about(
         )
     except Exception as exc:
         logger.info(
-            "session %s: what is under the pointer could not be read before the press of a %s labelled %s (%s); "
-            "the press goes on, unclassified",
+            "Session %s stopped the press for %s labelled %s after a target read error (%s)",
             session_id,
             reading.action,
             reading.label,
             type(exc).__name__,
         )
-        logger.debug(
-            "session %s: reading what is under the pointer failed with: %s: %s",
-            session_id,
-            type(exc).__name__,
-            error_text_for_log(exc),
-        )
-        return
+        raise TargetClassificationFailed(reading.action) from None
     kind = classified_risk(target, reading.label)
     if kind in CLICK_LABEL_PHRASES and kind != reading.approved:
         raise PressNeedsApproval(kind, reading.action)

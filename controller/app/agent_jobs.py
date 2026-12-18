@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any, TypeVar
 from uuid import uuid4
 
+from .approval_display import FIELD_TEXT_HIDDEN, HIDDEN_REASON, approval_reason
+from .approvals import SENSITIVE_TEXT_PREFIX
 from .audit import get_current_operator
 from .models import (
     RESUME_CHECKPOINTS_MAX,
@@ -67,33 +69,63 @@ class AgentJobStore:
         await self._run_locked(None, self._scrub_legacy_job_secrets_sync)
 
     @staticmethod
-    def _scrub_step_dict(step: dict[str, Any]) -> bool:
+    def _scrub_step_dict(step: dict[str, Any]) -> tuple[bool, bool]:
         decision = step.get("decision")
         if not isinstance(decision, dict):
-            return False
+            return False, False
         execution = step.get("execution") if isinstance(step.get("execution"), dict) else {}
         target = execution.get("target") if isinstance(execution.get("target"), dict) else {}
         approval = execution.get("approval") if isinstance(execution.get("approval"), dict) else {}
+        action = approval.get("action") if isinstance(approval.get("action"), dict) else {}
+        field_read = approval.get("field_read", "unread")
+        field_read = field_read if isinstance(field_read, str) else "unread"
+        stored_text = action.get("text")
         is_type = decision.get("action") == "type"
+        protected_approval = (
+            action.get("action") == "type"
+            and bool(stored_text)
+            and (
+                field_read in FIELD_TEXT_HIDDEN
+                or action.get("sensitive") is True
+                or (isinstance(stored_text, str) and stored_text.startswith(SENSITIVE_TEXT_PREFIX))
+            )
+        )
         is_secret = (
             bool(decision.get("sensitive"))
             or execution.get("text_redacted") is True
             or target.get("text_redacted") is True
-            or (is_type and approval.get("field_read") in ("secret", "unread"))
+            or (
+                is_type
+                and (protected_approval or (decision.get("text") == HIDDEN_REASON and step.get("raw_text") is None))
+            )
         )
-        if not is_secret:
-            return False
         changed = False
+        if protected_approval and approval.get("origin", "action") == "action":
+            shown_text = FIELD_TEXT_HIDDEN.get(field_read, HIDDEN_REASON)
+            if (
+                action.get("sensitive")
+                and isinstance(stored_text, str)
+                and stored_text.startswith(SENSITIVE_TEXT_PREFIX)
+            ):
+                shown_text = stored_text
+            reason = approval_reason(approval.get("controller_reason"), HIDDEN_REASON)
+            if (stored_text, action.get("reason"), approval.get("reason")) != (shown_text, HIDDEN_REASON, reason):
+                action.update(text=shown_text, reason=HIDDEN_REASON)
+                approval["reason"] = reason
+                changed = True
+        if not is_secret:
+            return changed, False
         typed_text = decision.get("text")
-        if isinstance(typed_text, str) and typed_text and typed_text != "[REDACTED]":
-            decision["text"] = "[REDACTED]"
-            if len(typed_text) >= 4 and isinstance(decision.get("reason"), str) and typed_text in decision["reason"]:
-                decision["reason"] = decision["reason"].replace(typed_text, "[REDACTED]")
+        if isinstance(typed_text, str) and typed_text and typed_text != HIDDEN_REASON:
+            decision["text"] = HIDDEN_REASON
+            changed = True
+        if decision.get("reason") != HIDDEN_REASON:
+            decision["reason"] = HIDDEN_REASON
             changed = True
         if step.get("raw_text") is not None:
             step["raw_text"] = None
             changed = True
-        return changed
+        return changed, True
 
     def _scrub_legacy_job_secrets_sync(self) -> None:
         rewritten = 0
@@ -103,8 +135,6 @@ class AgentJobStore:
             except (OSError, UnicodeDecodeError) as exc:
                 logger.warning("agent job store: skipping unreadable job file %s: %s", path.name, type(exc).__name__)
                 continue
-            if '"sensitive"' not in text and '"text_redacted"' not in text and '"field_read"' not in text:
-                continue
             try:
                 raw = json.loads(text)
             except ValueError:
@@ -112,28 +142,37 @@ class AgentJobStore:
             if not isinstance(raw, dict):
                 continue
             result = raw.get("result")
-            if not isinstance(result, dict):
-                continue
             changed = False
-            steps = result.get("steps")
-            if isinstance(steps, list):
-                for step in steps:
-                    if isinstance(step, dict) and self._scrub_step_dict(step):
+            steps = []
+            if isinstance(result, dict):
+                run_steps = result.get("steps")
+                steps = run_steps if isinstance(run_steps, list) else [result]
+            protected_steps: dict[int, bool] = {}
+            for index, step in enumerate(steps, start=1):
+                if isinstance(step, dict) and isinstance(step.get("decision"), dict):
+                    step_changed, hidden = self._scrub_step_dict(step)
+                    changed |= step_changed
+                    protected_steps[index] = hidden
+            checkpoints = raw.get("checkpoints")
+            if isinstance(checkpoints, list):
+                for checkpoint in checkpoints:
+                    if not isinstance(checkpoint, dict) or checkpoint.get("reason") in (None, HIDDEN_REASON):
+                        continue
+                    index = checkpoint.get("step_index")
+                    if not isinstance(index, int):
+                        continue
+                    if protected_steps.get(index, checkpoint.get("action") == "type"):
+                        checkpoint["reason"] = HIDDEN_REASON
                         changed = True
-            elif isinstance(result.get("decision"), dict):
-                if self._scrub_step_dict(result):
-                    changed = True
             if changed:
                 try:
                     atomic_write_text(path, json.dumps(raw, indent=2), mode=PRIVATE_FILE_MODE)
                 except OSError as exc:
-                    logger.warning(
-                        "agent job store: could not scrub legacy job %s: %s", path.name, error_text_for_log(exc)
-                    )
+                    logger.warning("Could not protect agent job %s (%s)", path.name, type(exc).__name__)
                 else:
                     rewritten += 1
         if rewritten:
-            logger.info("agent job store: scrubbed sensitive typed text from %d pre-1.19.1 job record(s)", rewritten)
+            logger.info("Protected typed text and reasons in %d agent jobs", rewritten)
 
     async def _run_locked(self, job_id: str | None, function: Callable[..., _T], *args: object) -> _T:
         """Run `function(*args)` in a worker thread under the store's lock, and hold the lock until the thread has ended.

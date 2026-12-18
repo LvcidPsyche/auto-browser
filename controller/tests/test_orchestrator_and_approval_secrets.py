@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import tempfile
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
-from app.agent_jobs import AgentJobStore
+import pytest
+
+from app.agent_jobs import AgentJobQueue, AgentJobStore
 from app.approvals import CONTROLLER_SCOPE, SENSITIVE_TEXT_PREFIX, ApprovalRequiredError, ApprovalStore
 from app.models import (
+    AgentRunRequest,
     ApprovalFieldRead,
     ApprovalKind,
     ApprovalRecord,
@@ -23,6 +27,8 @@ from app.orchestrator import BrowserOrchestrator
 from app.providers.base import ProviderDecision
 from app.session_ownership import acting_as
 from app.utils import UTC, utc_now
+from tests.test_browser_manager_actions import FakeLocator
+from tests.test_witness_evidence_mode import _typing_manager
 
 SECRET = "SuperSecret-Pass-98765!"
 # What refuses the agent's own approval of an action an operator rejected (ApprovalStore.decide).
@@ -31,6 +37,250 @@ ALICE = OperatorIdentity(id="alice", source="token")
 BOB = OperatorIdentity(id="bob", source="token")
 # The id of a record as 1.17.0 stored it (_stored_by_1_17_0).
 LEGACY_ID = "0123456789ab"
+
+
+def _type_fixture() -> tuple[BrowserActionDecision, tuple[str, ...]]:
+    variants = (SECRET, SECRET.upper(), " ".join(SECRET), SECRET[: len(SECRET) // 2])
+    return BrowserActionDecision(
+        action="type", selector="#pw", text=SECRET, reason=" / ".join(variants), risk_category="payment"
+    ), variants
+
+
+def _orchestrator(manager, decision: BrowserActionDecision) -> BrowserOrchestrator:
+    provider = SimpleNamespace(
+        default_model="demo-model",
+        decide=AsyncMock(
+            return_value=ProviderDecision(
+                provider="openai",
+                model="demo-model",
+                decision=decision,
+                raw_text=decision.model_dump_json(),
+                usage=None,
+            )
+        ),
+    )
+    manager.observe = AsyncMock(return_value={"url": "https://example.com", "title": "Form"})
+    manager.get_session_summary = AsyncMock(return_value={"id": "s1", "status": "active"})
+
+    async def append_jsonl(path: Path, payload: dict) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(payload) + "\n")
+
+    manager._append_jsonl = append_jsonl
+    return BrowserOrchestrator(manager, registry=SimpleNamespace(get=lambda _name: provider))
+
+
+async def test_a_start_goes_on_when_the_stored_approvals_pass_raises(tmp_path: Path) -> None:
+    action, _ = _type_fixture()
+    store = ApprovalStore(tmp_path / "approvals")
+    await store.startup()
+    now = utc_now()
+    await store.file_store.upsert(
+        ApprovalRecord(
+            id="d" * 12,
+            session_id="s1",
+            kind="payment",
+            status="pending",
+            created_at=now,
+            updated_at=now,
+            reason=action.reason,
+            action=action,
+            field_read="secret",
+        )
+    )
+
+    with patch.object(store, "_stored_action", side_effect=RuntimeError("unexpected")):
+        await store.startup()
+
+    assert (await store.get("d" * 12)).status == "pending"
+
+
+async def test_approval_startup_protects_stored_reasons(tmp_path: Path) -> None:
+    action, variants = _type_fixture()
+    root, db = tmp_path / "approvals", tmp_path / "state.sqlite3"
+    store = ApprovalStore(root, db_path=db)
+    await store.startup()
+    now = utc_now()
+    file_record = ApprovalRecord(
+        id="a" * 12,
+        session_id="s1",
+        kind="payment",
+        status="pending",
+        created_at=now,
+        updated_at=now,
+        reason=action.reason,
+        action=action,
+        field_read="secret",
+    )
+    sqlite_record = file_record.model_copy(
+        update={
+            "id": "b" * 12,
+            "action": action.model_copy(update={"text": SENSITIVE_TEXT_PREFIX + "b" * 64}),
+        }
+    )
+    plain = file_record.model_copy(update={"id": "c" * 12, "field_read": "plain"})
+    await store.file_store.upsert(file_record)
+    await store.file_store.upsert(plain)
+    await store.sqlite_store.upsert(sqlite_record)
+
+    with patch.object(store.sqlite_store, "startup", side_effect=OSError("unavailable")):
+        await store.startup()
+    from_file = await store.get(file_record.id)
+    await store.startup()
+    for record in (from_file, await store.sqlite_store.get(file_record.id), await store.get(sqlite_record.id)):
+        assert not any(variant in record.model_dump_json() for variant in variants)
+        assert record.reason == record.action.reason == "[REDACTED]"
+        assert record.status == "pending" and record.updated_at == now
+    assert (await store.get(sqlite_record.id)).action.text == sqlite_record.action.text
+    assert await store.get(plain.id) == plain
+
+
+async def test_job_startup_protects_approval_and_checkpoint_reasons(tmp_path: Path) -> None:
+    action, variants = _type_fixture()
+    now = utc_now()
+    approval = ApprovalRecord(
+        id="a" * 12,
+        session_id="s1",
+        kind="payment",
+        status="pending",
+        created_at=now,
+        updated_at=now,
+        reason=action.reason,
+        action=action,
+        field_read="secret",
+    )
+    secret_step = {
+        "decision": action.model_dump(),
+        "execution": {"approval": approval.model_dump()},
+        "raw_text": None,
+    }
+    plain_step = {"decision": {"action": "type", "text": "hello", "reason": "fill in hello"}}
+    path = tmp_path / "job.json"
+    original = {
+        "result": {"steps": [plain_step, secret_step]},
+        "checkpoints": [
+            {"step_index": 1, "action": "type", "reason": "fill in hello"},
+            {"step_index": 2, "action": "type", "reason": action.reason},
+        ],
+        "request": {"goal": "Fill the form", "context_hints": "Use the test form"},
+    }
+    path.write_text(json.dumps(original), encoding="utf-8")
+    store = AgentJobStore(tmp_path)
+    await store.startup()
+    protected = path.read_text(encoding="utf-8")
+    assert not any(variant in protected for variant in variants)
+    saved = json.loads(protected)
+    assert saved["result"]["steps"][0] == plain_step
+    assert saved["checkpoints"][0] == original["checkpoints"][0]
+    assert saved["checkpoints"][1]["reason"] == "[REDACTED]"
+    assert saved["request"] == original["request"]
+    await store.startup()
+    assert path.read_text(encoding="utf-8") == protected
+
+
+async def test_job_startup_protects_a_type_checkpoint_with_no_result(tmp_path: Path) -> None:
+    action, variants = _type_fixture()
+    path = tmp_path / "job.json"
+    click = {"step_index": 1, "action": "click", "reason": "Open the form"}
+    path.write_text(
+        json.dumps(
+            {
+                "result": None,
+                "checkpoints": [
+                    click,
+                    {"step_index": 2, "action": "type", "reason": action.reason},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    await AgentJobStore(tmp_path).startup()
+
+    protected = path.read_text(encoding="utf-8")
+    assert not any(variant in protected for variant in variants)
+    assert json.loads(protected)["checkpoints"] == [
+        click,
+        {
+            "step_index": 2,
+            "action": "type",
+            "reason": "[REDACTED]",
+        },
+    ]
+
+
+async def test_hidden_type_reason_in_run_and_job(tmp_path: Path) -> None:
+    decision, variants = _type_fixture()
+    manager = _typing_manager(tmp_path)
+    manager.execute_decision = AsyncMock(return_value={"action": "type", "target": {"text_redacted": True}})
+    orchestrator = _orchestrator(manager, decision)
+    args = {"session_id": "s1", "provider_name": "openai", "goal": "Fill the form", "max_steps": 1}
+    answer = await orchestrator.run(**args)
+
+    queue = AgentJobQueue(
+        orchestrator=orchestrator, store_root=tmp_path / "jobs", session_accessible=AsyncMock(return_value=True)
+    )
+    await queue.startup()
+    try:
+        job = await queue.enqueue_run("s1", AgentRunRequest(provider="openai", goal=args["goal"], max_steps=1))
+        await asyncio.wait_for(queue.queue.join(), timeout=5)
+        result = await queue.get_job(job["id"])
+    finally:
+        await queue.shutdown()
+
+    artifacts = manager.sessions["s1"].artifact_dir
+    step_lines = (artifacts / "agent_steps.jsonl").read_text(encoding="utf-8").splitlines()
+    run_lines = (artifacts / "agent_runs.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(step_lines) == len(run_lines) == 2
+    for output in (
+        answer.model_dump_json(),
+        *step_lines,
+        *run_lines,
+        json.dumps(result["result"]),
+        json.dumps(result["checkpoints"]),
+    ):
+        assert not any(variant in output for variant in variants)
+    assert answer.steps[0].decision["reason"] == result["checkpoints"][0]["reason"] == "[REDACTED]"
+
+
+@pytest.mark.parametrize("mode", ["autonomous", "manual", "governed"])
+async def test_approved_type_retains_hidden_output(tmp_path: Path, mode: str) -> None:
+    decision, variants = _type_fixture()
+    if mode == "governed":
+        decision = decision.model_copy(update={"risk_category": "write"})
+    manager = _typing_manager(tmp_path)
+    await manager.approvals.startup()
+    orchestrator = _orchestrator(manager, decision)
+    page = manager.sessions["s1"].page
+    plain = FakeLocator("#pw", attributes={"type": "text", "name": "note"})
+    args = {"session_id": "s1", "provider_name": "openai", "goal": "Fill the form"}
+
+    with patch("asyncio.sleep", new=AsyncMock()):
+        if mode == "autonomous":
+            manager.settings.autonomous_approvals = True
+            approve = manager.approve
+
+            async def approve_and_show_field(*args, **kwargs):
+                approved = await approve(*args, **kwargs)
+                page.locators["#pw"] = plain
+                return approved
+
+            manager.approve = approve_and_show_field
+            result = await orchestrator.step(**args)
+        else:
+            profile = "governed" if mode == "governed" else "fast"
+            pending = await orchestrator.step(**args, workflow_profile=profile)
+            assert pending.status == "approval_required"
+            approval_id = pending.execution["approval_id"]
+            await manager.approve(approval_id)
+            page.locators["#pw"] = plain
+            result = await orchestrator.step(**args, workflow_profile=profile, approval_id=approval_id)
+
+    assert result.status == "acted", result
+    assert "".join(call.args[0] for call in page.keyboard.type.await_args_list) == decision.text
+    assert result.execution["target"]["text_redacted"] is True
+    assert result.decision["reason"] == "[REDACTED]"
+    assert not any(variant in result.model_dump_json() for variant in variants)
 
 
 class ApprovalSecretStorageTests(unittest.IsolatedAsyncioTestCase):

@@ -56,7 +56,11 @@ class UncheckedApprovalIdTests(unittest.IsolatedAsyncioTestCase):
             manager = await _manager(tmp)
             decision = BrowserActionDecision(action="click", reason="plain click", selector="#ok", risk_category="read")
             self.assertIsNone(manager.actions.approval_kind_for_decision(decision))
-            with patch("asyncio.sleep", new=AsyncMock()):
+            target = {"tag": "button", "type": "button", "labels": ["OK"]}
+            with (
+                patch("asyncio.sleep", new=AsyncMock()),
+                patch.object(manager.element_ids, "evaluate", new=AsyncMock(return_value=target)),
+            ):
                 await manager.execute_decision("session-1", decision, **kwargs)
             receipts = _receipts(tmp)
             self.assertEqual(len(receipts), 1)

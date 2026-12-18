@@ -19,6 +19,7 @@ from ... import events as _events
 from ...action_errors import BrowserActionError, SessionNotFoundError
 from ...actions import ActionRunContext
 from ...approval_display import approval_provenance, approval_summary
+from ...approval_execution import held_action_hides_text
 from ...approvals import (
     CONTROLLER_SCOPE,
     ApprovalRequiredError,
@@ -1255,14 +1256,18 @@ class BrowserActionService:
         # action is one whose target is read at all.
         label = decision.risk_category
         reads_its_target = self._reads_its_target(decision)
-        decision, asked_for_its_target = await self._click_risk_from_its_target(
-            session, decision, approval_id=approval_id
-        )
+        try:
+            decision, asked_for_its_target = await self._click_risk_from_its_target(
+                session, decision, approval_id=approval_id
+            )
+        except Exception as exc:
+            refused_before_effect(exc)
+            raise
         approval = await self.require_decision_approval(
             session_id,
             decision,
             approval_id=approval_id,
-            fallback_reason=asked_for_its_target,
+            controller_reason=asked_for_its_target,
         )
         # The receipt names the approval the action runs under: this call's own, or
         # the one an outer layer holds for it (a governed call's governed_approval_id).
@@ -1299,9 +1304,7 @@ class BrowserActionService:
                 session_id,
                 asks,
                 approval_id=None,
-                fallback_reason=classified_reason(
-                    stopped.kind, label, decision.reason, decision.action, at_the_press=True
-                ),
+                controller_reason=classified_reason(stopped.kind, label, decision.action, at_the_press=True),
             )
             raise
 
@@ -1326,11 +1329,8 @@ class BrowserActionService:
         risk = classified_risk(target, decision.risk_category)
         if risk is None:
             return decision, None
-        # The operator is asked in the controller's words: the agent's reason alone is the steered model's.
         reason = (
-            classified_reason(risk, decision.risk_category, decision.reason, decision.action)
-            if risk in CLICK_LABEL_PHRASES
-            else None
+            classified_reason(risk, decision.risk_category, decision.action) if risk in CLICK_LABEL_PHRASES else None
         )
         return decision.model_copy(update={"risk_category": risk}), reason
 
@@ -1437,7 +1437,7 @@ class BrowserActionService:
                 element_id=decision.element_id,
                 text=decision.text or "",
                 clear_first=decision.clear_first,
-                sensitive=decision.sensitive,
+                sensitive=decision.sensitive or held_action_hides_text(),
             )
         if decision.action == "press":
             return await self.manager.press(session_id, decision.key or "")
@@ -1468,6 +1468,7 @@ class BrowserActionService:
         decision: BrowserActionDecision,
         *,
         approval_id: str | None,
+        controller_reason: str | None = None,
         fallback_reason: str | None = None,
         approval_kind: ApprovalKind | None = None,
         origin: ApprovalOrigin = "action",
@@ -1493,6 +1494,7 @@ class BrowserActionService:
                 session_id,
                 decision,
                 approval_id=approval_id,
+                controller_reason=controller_reason,
                 fallback_reason=fallback_reason,
                 approval_kind=approval_kind,
                 origin=origin,
@@ -1508,6 +1510,7 @@ class BrowserActionService:
         decision: BrowserActionDecision,
         *,
         approval_id: str | None,
+        controller_reason: str | None,
         fallback_reason: str | None,
         approval_kind: ApprovalKind | None,
         origin: ApprovalOrigin,
@@ -1533,10 +1536,14 @@ class BrowserActionService:
             )
 
         session = None if session_id is None else await self.manager.get_session(session_id)
+        reason = decision.reason
+        if fallback_reason is not None:
+            reason = None if controller_reason is not None else fallback_reason
         approval = await self.manager.approvals.create_or_reuse_pending(
             session_id=session_id or CONTROLLER_SCOPE,
             kind=kind,
-            reason=fallback_reason or decision.reason,
+            reason=reason,
+            controller_reason=controller_reason,
             action=decision,
             observation=None if session is None else await self._approval_observation(session),
             origin=origin,
@@ -1577,7 +1584,7 @@ class BrowserActionService:
                     **approval_provenance(approval),
                 },
                 metadata={"reason": approval.reason},
-                approved_action=decision,
+                approved_action=approval.action,
             )
             _events.emit_approval(
                 session_id,
@@ -1628,6 +1635,7 @@ class BrowserActionService:
             session_id,
             decision,
             approval_id=approval_id,
+            controller_reason=reason if origin == "action" else None,
             fallback_reason=reason,
             approval_kind=kind,
             origin=origin,

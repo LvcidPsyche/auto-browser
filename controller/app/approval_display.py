@@ -76,6 +76,17 @@ OVERRIDDEN_BY: dict[str, tuple[str, ...]] = {
 APPROVAL_FIELDS_SHOWN_OTHERWISE = frozenset({"action", "sensitive", "risk_category"})
 # What an approval does not bind (ApprovalStore._actions_match): the agent's account of the action.
 UNBOUND_FIELDS = frozenset({"reason", "confidence"})
+HIDDEN_REASON = "[REDACTED]"
+
+
+def approval_reason(controller_reason: str | None, agent_reason: str | None) -> str:
+    if controller_reason is None:
+        return agent_reason or ""
+    if agent_reason is None:
+        return controller_reason
+    return f"{controller_reason} The agent's reason: {agent_reason}"
+
+
 # Written after a field the action does not read, after one another field overrides, and for a
 # sensitive action's text. The agent sets sensitive on any field, a password or not, so the label
 # says who hid the text.
@@ -239,6 +250,8 @@ def shown_approval(approval: ApprovalRecord) -> dict[str, Any]:
     answer, the approval_required error): its record, with a type's text written as FIELD_TEXT_HIDDEN says
     unless its field read plain (_hidden_text). The record keeps the text."""
     shown = approval.model_dump()
+    if approval.controller_reason is None:
+        shown.pop("controller_reason")
     hidden = _hidden_text(approval.action, approval.field_read)
     if hidden is not None and shown["action"]["text"] is not None:
         shown["action"]["text"] = hidden

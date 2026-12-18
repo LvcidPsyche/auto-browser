@@ -47,6 +47,7 @@ class ExecutionHold:
         "claim_cancelled",
         "effect",
         "gives_back_on_its_own",
+        "hides_text",
         "may_give_back",
         "origin",
         "refusal",
@@ -56,6 +57,7 @@ class ExecutionHold:
 
     def __init__(self, approval_id: str, origin: ApprovalOrigin = "action") -> None:
         self.approval_id = approval_id
+        self.hides_text = False
         # An action approval covers one operation; a tool call's may run several
         # (harness.start_convergence runs a whole attempt loop under one).
         self.origin = origin
@@ -181,6 +183,12 @@ def held_action_approval() -> str | None:
         if hold.active and hold.origin == "action":
             return approval_id
     return None
+
+
+def held_action_hides_text() -> bool:
+    """Whether the action's live approval protects typed text."""
+    approval_id = held_action_approval()
+    return approval_id is not None and _HELD_APPROVALS.get()[approval_id].hides_text
 
 
 def held_tool_call_approval() -> str | None:

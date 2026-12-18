@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -23,8 +25,11 @@ import pytest
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from app import events, webhooks
+from app.approval_backends import SQLiteApprovalStore
+from app.approval_display import shown_approval
 from app.approvals import SENSITIVE_TEXT_PREFIX, ApprovalRequiredError
 from app.audit import reset_current_operator, set_current_operator
+from app.browser.click_target import PressNeedsApproval
 from app.browser.services import actions
 from app.models import BrowserActionDecision
 from app.utils import utc_now
@@ -38,14 +43,24 @@ SECRET = "text hidden: its field reads as secret"
 UNREAD = "text hidden: its field has not been read"
 
 
-async def _ask(tmp_path: Path, *, by: str, secret: bool, kind: str) -> SimpleNamespace:
-    """Ask for the approval of a type of TEXT into a field that is a password field or a plain one, by ``by``, with
-    the webhook on; what each of the approval's outlets carried, and the manager."""
-    manager = _typing_manager(tmp_path)
+async def _ask(
+    tmp_path: Path,
+    *,
+    by: str,
+    secret: bool,
+    kind: str,
+    reason: str = "change it",
+    sensitive: bool = False,
+    manager: Any = None,
+) -> SimpleNamespace:
+    """Ask for a type approval and collect its record, event, webhook and receipt."""
+    if manager is None:
+        manager = _typing_manager(tmp_path)
+        manager.approvals.sqlite_store = SQLiteApprovalStore(tmp_path / "state.sqlite3")
+        await manager.approvals.startup()
+        await manager.witness.startup()
     manager.settings.witness_enabled = True
     manager.settings.approval_webhook_url = HOOK
-    await manager.approvals.startup()
-    await manager.witness.startup()
     attributes = {**NOT_SECRET, "type": "password" if secret else "text"}
     if by == "selector":
         field = FakeLocator("#f", attributes=attributes)
@@ -56,7 +71,9 @@ async def _ask(tmp_path: Path, *, by: str, secret: bool, kind: str) -> SimpleNam
         reads = AsyncMock(return_value=_named(attributes))
         manager.element_ids.element = Mock(return_value=SimpleNamespace(evaluate=reads))
         named = {"element_id": ELEMENT_ID}
-    decision = BrowserActionDecision(action="type", reason="change it", text=TEXT, risk_category=kind, **named)
+    decision = BrowserActionDecision(
+        action="type", reason=reason, text=TEXT, sensitive=sensitive, risk_category=kind, **named
+    )
     client = Mock(post=AsyncMock(return_value=Mock(status_code=200)))
     sent: list[Any] = []
     stream = events.subscribe("s1")
@@ -90,6 +107,71 @@ async def _ask(tmp_path: Path, *, by: str, secret: bool, kind: str) -> SimpleNam
         streamed=[event for event in streamed if event.get("event") == "approval"],
         receipts=[r for r in await manager.witness.list("s1") if r.event_type == "approval"],
     )
+
+
+@pytest.mark.parametrize("case", ["password", "sensitive", "reused"])
+async def test_hidden_approval_reasons_in_records_and_events(tmp_path: Path, case: str) -> None:
+    variants = (TEXT, TEXT.upper(), " ".join(TEXT), TEXT[: len(TEXT) // 2])
+    reason = "The agent's reason: " + " / ".join(variants)
+    first = None
+    if case == "reused":
+        first = await _ask(tmp_path, by="element_id", secret=False, kind="post", reason=reason)
+        assert first.got["field_read"] == "plain"
+
+    asked = await _ask(
+        tmp_path,
+        by="element_id",
+        secret=case != "sensitive",
+        kind="post",
+        reason=reason,
+        sensitive=case == "sensitive",
+        manager=first.manager if first else None,
+    )
+    if first:
+        assert asked.approval_id == first.approval_id
+
+    record = await asked.manager.approvals.get(asked.approval_id)
+    file_record = json.loads((tmp_path / "approvals" / f"{record.id}.json").read_text(encoding="utf-8"))
+    with closing(sqlite3.connect(tmp_path / "state.sqlite3")) as db:
+        (sql_payload,) = db.execute("SELECT payload FROM approvals WHERE id = ?", (record.id,)).fetchone()
+    for copy in (file_record, json.loads(sql_payload), shown_approval(record), asked.answer["approval"], asked.got):
+        assert not any(variant in json.dumps(copy) for variant in variants)
+        assert copy["reason"] == copy["action"]["reason"] == "[REDACTED]"
+    for event in (asked.webhook, *asked.streamed, asked.receipts[-1].model_dump()):
+        assert not any(variant in json.dumps(event, default=str) for variant in variants)
+
+
+@pytest.mark.parametrize("source", ["target", "press", "governed"])
+async def test_hidden_approval_keeps_the_controller_sentence(tmp_path: Path, source: str) -> None:
+    manager = _typing_manager(tmp_path)
+    await manager.approvals.startup()
+    reason = f"The agent's reason: {TEXT.upper()}"
+    decision = BrowserActionDecision(action="type", selector="#pw", text=TEXT, reason=reason, risk_category="write")
+    classified = {"tag": "button", "type": "button", "labels": ["Pay now"]}
+    with pytest.raises(ApprovalRequiredError) as asked:
+        if source == "governed":
+            await manager.require_governed_approval("s1", decision, approval_id=None)
+        else:
+            with (
+                patch.object(
+                    actions, "read_click_target", new=AsyncMock(return_value=classified if source == "target" else None)
+                ),
+                patch.object(manager.actions, "_dispatch_recorded", side_effect=PressNeedsApproval("payment", "type")),
+            ):
+                await manager.execute_decision("s1", decision)
+
+    record = asked.value.approval
+    prefix = {
+        "target": "The controller reads this type action's target",
+        "press": "The controller reads what this type action would press",
+        "governed": "Governed workflow requires operator approval",
+    }[source]
+    assert record.reason.startswith(prefix)
+    assert record.reason.endswith("The agent's reason: [REDACTED]")
+    assert record.action.reason == "[REDACTED]"
+    assert reason not in record.model_dump_json()
+    await manager.approvals.startup()
+    assert (await manager.approvals.get(record.id)).reason == record.reason
 
 
 @pytest.mark.parametrize("kind", ["post", "account_change"])

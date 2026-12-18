@@ -19,7 +19,7 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from app.action_errors import PAGE_NOT_RESPONDING, BrowserActionError
-from app.approval_display import APPROVAL_SUMMARY_CUT
+from app.approval_display import APPROVAL_SUMMARY_CUT, approval_reason
 from app.browser import click_target
 from app.browser.click_target import (
     CHECKED_LABELS,
@@ -691,42 +691,39 @@ class LabelRulesTests(unittest.TestCase):
 
 
 class ClassifiedReasonTests(unittest.TestCase):
-    def test_it_says_who_chose_the_kind_then_gives_the_agents_reason_as_the_agents(self) -> None:
+    def test_the_controller_reason_names_the_kind_and_label(self) -> None:
         self.assertEqual(
-            classified_reason("payment", "write", "opening the help panel"),
+            classified_reason("payment", "write"),
             'The controller reads this click\'s target as a button of kind "payment"; the agent labelled the click '
-            '"write". The agent\'s reason: opening the help panel',
+            '"write".',
         )
 
     def test_it_names_a_type_as_a_type(self) -> None:
         self.assertEqual(
-            classified_reason("destructive", "write", "filling in the form", "type"),
+            classified_reason("destructive", "write", "type"),
             'The controller reads this type action\'s target as a button of kind "destructive"; the agent labelled '
-            'the type action "write". The agent\'s reason: filling in the form',
+            'the type action "write".',
         )
 
-    def test_asked_at_the_press_it_names_what_the_action_would_press_not_its_target(self) -> None:
-        # The action named a div, and what was read is the button under the pointer: "this click's target reads
-        # as a button" was said of the div, beside a summary that names the div.
+    def test_the_press_reason_names_what_the_action_would_press(self) -> None:
         self.assertEqual(
-            classified_reason("destructive", "read", "opening the row", at_the_press=True),
+            classified_reason("destructive", "read", at_the_press=True),
             'The controller reads what this click would press as a button of kind "destructive"; the agent labelled '
-            'the click "read". The agent\'s reason: opening the row',
+            'the click "read".',
         )
         self.assertEqual(
-            classified_reason("payment", "write", "filling in the form", "type", at_the_press=True),
+            classified_reason("payment", "write", "type", at_the_press=True),
             'The controller reads what this type action would press as a button of kind "payment"; the agent '
-            'labelled the type action "write". The agent\'s reason: filling in the form',
+            'labelled the type action "write".',
         )
 
     def test_the_controllers_sentence_fits_what_a_short_account_of_an_approval_shows(self) -> None:
-        # The dashboard's confirm dialog and the summaries cut a field at APPROVAL_SUMMARY_CUT characters: a
-        # long reason of the agent's must not push the controller's sentence out of them.
         for kind in CLICK_LABEL_PHRASES:
             for label, action in (("read", "click"), ("write", "click"), ("upload", "type")):
                 for at_the_press in (False, True):
                     with self.subTest(kind=kind, label=label, action=action, at_the_press=at_the_press):
-                        reason = classified_reason(kind, label, "x" * 1000, action, at_the_press=at_the_press)
+                        sentence = classified_reason(kind, label, action, at_the_press=at_the_press)
+                        reason = approval_reason(sentence, "x" * 1000)
                         self.assertLess(reason.index("x" * 1000), APPROVAL_SUMMARY_CUT)
                         self.assertTrue(reason.endswith("The agent's reason: " + "x" * 1000))
 
@@ -812,23 +809,25 @@ class ReadClickTargetTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(page.evaluated, [(DESCRIBE_TARGET_SCRIPT, limit, READ_TIMEOUT_MS)])
         element_ids.evaluate.assert_not_awaited()
 
-    async def test_a_selector_whose_read_never_answers_is_given_up_at_the_bound(self) -> None:
+    async def test_a_selector_read_times_out_at_its_bound(self) -> None:
         page = _Page(NEVER)
         loop = asyncio.get_running_loop()
         started = loop.time()
 
-        with patch.object(click_target, "READ_TIMEOUT_MS", 50), self.assertLogs("app.browser.click_target", "DEBUG"):
-            self.assertIsNone(await self._read(AsyncMock(), page, selector="text=Delete account"))
+        with patch.object(click_target, "READ_TIMEOUT_MS", 50), self.assertRaises(BrowserActionError) as stopped:
+            await self._read(AsyncMock(), page, selector="text=Delete account")
 
+        self.assertEqual(stopped.exception.code, "target_classification_failed")
         self.assertLess(loop.time() - started, 5)
         # The call is cancelled and left behind: it is not waited for.
         await asyncio.sleep(0)
         self.assertEqual(page.left, 1)
 
-    async def test_a_selector_playwright_refuses_or_cannot_find_classifies_nothing(self) -> None:
+    async def test_a_selector_read_error_refuses_classification(self) -> None:
         for answer in (PlaywrightError("Unexpected token"), PlaywrightTimeoutError("Timeout 2000ms exceeded.")):
-            with self.subTest(answer=answer), self.assertLogs("app.browser.click_target", "DEBUG"):
-                self.assertIsNone(await self._read(AsyncMock(), _Page(answer), selector="##"))
+            with self.subTest(answer=answer), self.assertRaises(BrowserActionError) as stopped:
+                await self._read(AsyncMock(), _Page(answer), selector="##")
+            self.assertEqual(stopped.exception.code, "target_classification_failed")
 
     async def test_a_cancelled_click_takes_its_read_with_it(self) -> None:
         page = _Page(NEVER)
@@ -865,10 +864,7 @@ class ReadClickTargetTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0)
         self.assertEqual([context["message"] for context in reported], [])
 
-    async def test_an_unread_click_is_logged_at_info_by_session_and_kind_of_failure_never_its_text(self) -> None:
-        # A page that does not answer, a navigation in flight, a selector nothing matches: each runs as labelled,
-        # and a deployment could not tell "read and found harmless" from "not read". An exception's text can hold
-        # the page's, so only debug carries it.
+    async def test_a_classification_refusal_logs_the_session_and_failure_type(self) -> None:
         page_text = "Delete account <b>now</b>"
         for fields, failure, kind in (
             ({"x": 10.0, "y": 20.0}, BrowserActionError(page_text, code=PAGE_NOT_RESPONDING), "BrowserActionError"),
@@ -879,11 +875,14 @@ class ReadClickTargetTests(unittest.IsolatedAsyncioTestCase):
                 element_ids = AsyncMock()
                 element_ids.evaluate.side_effect = failure
 
-                with self.assertLogs("app.browser.click_target", level=logging.DEBUG) as logged:
-                    self.assertIsNone(await self._read(element_ids, _Page(failure), **fields))
+                with (
+                    self.assertLogs("app.browser.click_target", level=logging.DEBUG) as logged,
+                    self.assertRaises(BrowserActionError),
+                ):
+                    await self._read(element_ids, _Page(failure), **fields)
 
                 levels = [record.levelno for record in logged.records]
-                self.assertEqual(sorted(levels), [logging.DEBUG, logging.INFO])
+                self.assertEqual(levels, [logging.INFO])
                 info = next(record for record in logged.records if record.levelno == logging.INFO).getMessage()
                 self.assertIn("session-7", info)
                 self.assertIn(kind, info)
@@ -898,10 +897,11 @@ class ReadClickTargetTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertNoLogs("app.browser.click_target", level=logging.DEBUG):
                     self.assertEqual(await self._read(element_ids, x=10.0, y=20.0), answer)
 
-    async def test_a_malformed_element_id_classifies_nothing(self) -> None:
+    async def test_a_malformed_element_id_is_refused(self) -> None:
         element_ids = AsyncMock()
-        with self.assertLogs("app.browser.click_target", level=logging.DEBUG):
-            self.assertIsNone(await self._read(element_ids, element_id="not-an-id"))
+        with self.assertRaises(BrowserActionError) as stopped:
+            await self._read(element_ids, element_id="not-an-id")
+        self.assertEqual(stopped.exception.code, "invalid_element_id")
         element_ids.evaluate.assert_not_awaited()
 
 
