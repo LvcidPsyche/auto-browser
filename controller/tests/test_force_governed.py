@@ -31,7 +31,7 @@ from tests.test_browser_manager_create_session import _settings
 from tests.test_orchestrator import StaticRegistry
 
 SESSION = "session-1"
-CLICK = {"action": "click", "reason": "save", "element_id": "op-save", "risk_category": "write"}
+CLICK = {"action": "click", "reason": "save", "element_id": "op-0123456789abcdef01234567", "risk_category": "write"}
 
 
 class FakePage:
@@ -61,6 +61,9 @@ class ForceGovernedTests(unittest.IsolatedAsyncioTestCase):
             trace_path=artifact_dir / "trace.zip",
         )
         self.manager.click = AsyncMock(return_value={"action": "click"})  # type: ignore[method-assign]
+        self.manager.element_ids.evaluate = AsyncMock(  # type: ignore[method-assign]
+            return_value={"tag": "button", "type": "button", "labels": ["Open"]}
+        )
         self.delete = AsyncMock(return_value=True)
         self.manager.memory = SimpleNamespace(delete=self.delete)  # type: ignore[assignment]
         self.gateway = McpToolGateway(
@@ -184,7 +187,7 @@ class WritingAdapter:
             provider="openai",
             model="test-model",
             decision=BrowserActionDecision(
-                action="click", reason="Save the form", element_id="op-save", risk_category="write"
+                action="click", reason="Save the form", element_id="op-0123456789abcdef01234567", risk_category="write"
             ),
             usage=None,
             raw_text="{}",
@@ -213,6 +216,9 @@ class ForceGovernedAgentLoopTests(unittest.IsolatedAsyncioTestCase):
             trace_path=artifact_dir / "trace.zip",
         )
         self.manager.click = AsyncMock(return_value={"action": "click"})  # type: ignore[method-assign]
+        self.manager.element_ids.evaluate = AsyncMock(  # type: ignore[method-assign]
+            return_value={"tag": "button", "type": "button", "labels": ["Open"]}
+        )
         self.manager.observe = AsyncMock(return_value={"url": "https://example.com"})  # type: ignore[method-assign]
         self.adapter = WritingAdapter()
         self.orchestrator = BrowserOrchestrator(self.manager, StaticRegistry(self.adapter))

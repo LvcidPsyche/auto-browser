@@ -625,6 +625,7 @@ class ApprovalRecord(BaseModel):
     created_at: str
     updated_at: str
     reason: str
+    controller_reason: str | None = None
     action: BrowserActionDecision
     observation: dict[str, Any] | None = None
     decision_comment: str | None = None

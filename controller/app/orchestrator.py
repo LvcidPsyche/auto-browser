@@ -9,7 +9,9 @@ from typing import Any
 import httpx
 from playwright.async_api import Error as PlaywrightError
 
+from .approval_display import HIDDEN_REASON
 from .approvals import SENSITIVE_TEXT_PREFIX, ApprovalRequiredError, given_back_notes, held_for_execution
+from .browser.click_target import TargetClassificationFailed
 from .browser_manager import BrowserManager
 from .models import (
     AgentRunResult,
@@ -80,20 +82,13 @@ def _redacted_step_output(
     *,
     force_redact: bool = False,
 ) -> tuple[dict[str, Any], str | None]:
-    """Redact typed secret text in `decision` (and any verbatim echo in `decision["reason"]`) and drop `raw_text`
-    before building `AgentStepResult`.
-
-    Triggered consistently with approval storage (3-2): whenever `force_redact` is True (e.g., autonomous retry
-    of a secret/unread approval), `decision.sensitive` is True, the execution redacted the typed text, or a `type`
-    approval read the field as non-plain (`secret`/`unread`).
-    """
+    """Withhold the decision's text, reason and raw response for protected input."""
     decision_dict = decision.model_dump()
     if force_redact or decision.sensitive or _execution_hides_step_text(decision, execution):
         secret_text = decision_dict.get("text")
         if isinstance(secret_text, str) and secret_text:
             decision_dict["text"] = _REDACTED
-            if len(secret_text) >= 4 and isinstance(decision_dict.get("reason"), str):
-                decision_dict["reason"] = decision_dict["reason"].replace(secret_text, _REDACTED)
+        decision_dict["reason"] = HIDDEN_REASON
         return decision_dict, None
     return decision_dict, raw_text
 
@@ -232,6 +227,9 @@ class BrowserOrchestrator:
             )
             error_code = _provider_failure_status(exc)
             error_message = PROVIDER_FAILED_ERROR if error_code else STEP_FAILED_ERROR
+            if isinstance(exc, TargetClassificationFailed):
+                error_code = exc.status_code
+                error_message = exc.message
             result = AgentStepResult(
                 provider=provider_name,
                 model=model_name,

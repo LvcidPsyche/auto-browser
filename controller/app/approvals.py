@@ -21,7 +21,7 @@ from .approval_backends import (
     SQLiteApprovalStore,
     UnreadableRecord,
 )
-from .approval_display import UNBOUND_FIELDS, approval_provenance
+from .approval_display import HIDDEN_REASON, UNBOUND_FIELDS, approval_provenance, approval_reason
 
 # The execution side moved to approval_execution.py; importers keep reaching it here.
 from .approval_execution import (
@@ -226,6 +226,7 @@ class ApprovalStore:
         await self.file_store.startup()
         await asyncio.to_thread(self._digest_key)
         self._primary = self.file_store
+        sqlite_ready = False
         if self.sqlite_store is not None:
             try:
                 await self.sqlite_store.startup()
@@ -234,6 +235,7 @@ class ApprovalStore:
                     "sqlite approval store unavailable, using file store fallback: %s", error_text_for_log(exc)
                 )
             else:
+                sqlite_ready = True
                 try:
                     await self._catch_sqlite_up()
                 except ApprovalStoresUntrusted:
@@ -248,7 +250,7 @@ class ApprovalStore:
                 else:
                     self._primary = self.sqlite_store
         await self._key_stored_digests()
-        await self._digest_legacy_secret_texts()
+        await self._digest_legacy_secret_texts(sqlite_ready=sqlite_ready)
         await self._sweep_arguments(startup=True)
 
     async def _catch_sqlite_up(self) -> None:
@@ -399,47 +401,49 @@ class ApprovalStore:
                 self.file_store.root / DIGEST_KEY_FILE,
             )
 
-    async def _digest_legacy_secret_texts(self) -> None:
-        """At startup, digest plaintext `type` action texts stored by earlier versions on secret/unread fields."""
+    async def _digest_legacy_secret_texts(self, *, sqlite_ready: bool) -> None:
+        """Protect text and reasons in stored approvals; an error is logged and the start goes on."""
         try:
-            async with self._lock:
+            await self._protect_stored_approvals(sqlite_ready=sqlite_ready)
+        except Exception:
+            logger.exception("Could not protect stored approvals")
+
+    async def _protect_stored_approvals(self, *, sqlite_ready: bool) -> None:
+        stores = [self.file_store]
+        if sqlite_ready and self.sqlite_store is not None:
+            stores.append(self.sqlite_store)
+        async with self._lock:
+            for store in stores:
+                try:
+                    records = await store.list()
+                except Exception as exc:
+                    logger.warning("Could not read approval records for text protection (%s)", type(exc).__name__)
+                    continue
                 rewritten = 0
-                for record in await self._primary.list():
+                for record in records:
                     if not self._should_digest_action_text(record.action, record.field_read):
                         continue
-                    digested = self._stored_action(record.action, field_read=record.field_read, already_stored=True)
-                    if digested == record.action:
+                    action = self._stored_action(record.action, field_read=record.field_read, already_stored=True)
+                    reason = record.reason
+                    if record.origin == "action":
+                        action = action.model_copy(update={"reason": HIDDEN_REASON})
+                        reason = approval_reason(record.controller_reason, HIDDEN_REASON)
+                    if action == record.action and reason == record.reason:
                         continue
-                    record.action = digested
-                    self._keep_own_digest(record)
+                    updated = record.model_copy(update={"action": action, "reason": reason})
                     try:
-                        await self._write(record)
+                        await store.upsert(updated)
                     except Exception as exc:
-                        logger.warning(
-                            "approval %s: could not digest legacy secret text: %s: %s",
-                            record.id,
-                            type(exc).__name__,
-                            error_text_for_log(exc),
-                        )
+                        logger.warning("Could not protect approval %s (%s)", record.id, type(exc).__name__)
                     else:
+                        if action.text != record.action.text:
+                            self._keep_own_digest(updated)
                         rewritten += 1
-                if rewritten and self.sqlite_store is not None and self._primary is self.sqlite_store:
+                if rewritten and isinstance(store, SQLiteApprovalStore):
                     try:
-                        await self.sqlite_store.vacuum()
+                        await store.vacuum()
                     except Exception as exc:
-                        logger.warning(
-                            "approval store: SQLite VACUUM after secret-text migration failed: %s: %s",
-                            type(exc).__name__,
-                            error_text_for_log(exc),
-                        )
-        except Exception:
-            logger.exception("approval store: could not migrate legacy plaintext secret approval texts")
-            return
-        if rewritten:
-            logger.info(
-                "approval store: digested plaintext typed text on %d pre-1.19.1 secret/unread approval record(s)",
-                rewritten,
-            )
+                        logger.warning("Could not compact approval storage (%s)", type(exc).__name__)
 
     async def _sweep_arguments(self, *, startup: bool = False) -> None:
         """Remove the arguments no approve or call will read again: at each create (under the lock) and at startup.
@@ -615,21 +619,15 @@ class ApprovalStore:
         *,
         session_id: str,
         kind: ApprovalKind,
-        reason: str,
+        reason: str | None,
         action: BrowserActionDecision,
+        controller_reason: str | None = None,
         observation: dict | None = None,
         origin: ApprovalOrigin = "action",
         arguments: str | None = None,
         field_read: ApprovalFieldRead = "unread",
     ) -> ApprovalRecord:
-        """The pending approval of this action, or a new one; ``arguments`` is a tool call's whole arguments.
-
-        They are written beside the record before it, so no listing shows an
-        approval whose arguments cannot be read, and the record keeps their size
-        and sha256 (the identical call reuses the record, and so its arguments).
-        ``field_read``: how the type's field read for this request (ApprovalRecord.field_read);
-        a reused record takes it as _field_read_after says.
-        """
+        """Store or reuse a pending approval with its field reading and reason. Store tool arguments beside it."""
         async with self._lock:
             await self._sweep_arguments()
             owner = verified_operator()
@@ -639,9 +637,26 @@ class ApprovalStore:
             if existing is not None:
                 read = _field_read_after(existing.field_read, field_read)
                 desired_action = self._stored_action(action, field_read=read)
-                if read != existing.field_read or desired_action != existing.action:
+                sentence = controller_reason or existing.controller_reason
+                desired_reason = existing.reason
+                if origin == "action" and self._should_digest_action_text(action, read):
+                    desired_action = desired_action.model_copy(update={"reason": HIDDEN_REASON})
+                    desired_reason = approval_reason(sentence, HIDDEN_REASON)
+                elif (
+                    self._should_digest_action_text(existing.action, existing.field_read)
+                    or sentence != existing.controller_reason
+                ):
+                    desired_reason = approval_reason(sentence, reason)
+                if (read, desired_action, desired_reason, sentence) != (
+                    existing.field_read,
+                    existing.action,
+                    existing.reason,
+                    existing.controller_reason,
+                ):
                     existing.field_read = read
                     existing.action = desired_action
+                    existing.reason = desired_reason
+                    existing.controller_reason = sentence
                     existing.updated_at = self._later_than(existing.updated_at)
                     self._keep_own_digest(existing)
                     await self._persist(existing)
@@ -655,6 +670,10 @@ class ApprovalStore:
                 return existing
 
             now = utc_now()
+            stored_action = self._stored_action(action, field_read=field_read)
+            if origin == "action" and self._should_digest_action_text(action, field_read):
+                stored_action = stored_action.model_copy(update={"reason": HIDDEN_REASON})
+                reason = HIDDEN_REASON
             approval = ApprovalRecord(
                 id=uuid4().hex[:12],
                 session_id=session_id,
@@ -662,8 +681,9 @@ class ApprovalStore:
                 status="pending",
                 created_at=now,
                 updated_at=now,
-                reason=reason,
-                action=self._stored_action(action, field_read=field_read),
+                reason=approval_reason(controller_reason, reason),
+                controller_reason=controller_reason,
+                action=stored_action,
                 observation=observation,
                 owner=owner,
                 origin=origin,
@@ -728,6 +748,7 @@ class ApprovalStore:
             approval, cancelled = await self._mark_executed(approval_id)
             # Made with the write, under the lock: a decision that reads the record next finds the claim.
             hold = ExecutionHold(approval_id, approval.origin)
+            hold.hides_text = approval.action.action == "type" and self._stored_text_digest(approval) is not None
             hold.claim_cancelled = cancelled
             self._claims[approval_id] = hold
         _HELD_APPROVALS.set({**_HELD_APPROVALS.get(), approval_id: hold})
