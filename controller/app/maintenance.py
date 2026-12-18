@@ -147,7 +147,9 @@ class MaintenanceService:
                 # session and request for the whole sweep.
                 reports.append(await asyncio.to_thread(self._cleanup_root, Path(root), retention, protected_roots))
             await self._prune_harness()
-            await self._prune_approvals()
+            # The approval retention pass logs its own failure and raises none.
+            if self.approval_store is not None:
+                await self.approval_store.prune_decided()
             if self.write_held_refusals is not None:
                 await self.write_held_refusals()
             completed = datetime.now(UTC)
@@ -172,12 +174,6 @@ class MaintenanceService:
             return
         if pruned:
             logger.info("harness retention sweep removed %d run/candidate directories", pruned)
-
-    async def _prune_approvals(self) -> None:
-        """The approval retention pass, which logs its own failure and raises none."""
-        if self.approval_store is None:
-            return
-        await self.approval_store.prune_decided()
 
     async def _run_loop(self) -> None:
         while not self._stop_event.is_set():

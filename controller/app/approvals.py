@@ -246,7 +246,8 @@ class ApprovalStore:
         await self.file_store.startup()
         await asyncio.to_thread(self._digest_key)
         self._primary = self.file_store
-        sqlite_ready = False
+        # The stores this start opened; the stored approvals' protection reads each.
+        stores: list[ApprovalStoreBackend] = [self.file_store]
         if self.sqlite_store is not None:
             try:
                 await self.sqlite_store.startup()
@@ -255,7 +256,7 @@ class ApprovalStore:
                     "sqlite approval store unavailable, using file store fallback: %s", error_text_for_log(exc)
                 )
             else:
-                sqlite_ready = True
+                stores.append(self.sqlite_store)
                 try:
                     await self._catch_sqlite_up()
                 except ApprovalStoresUntrusted:
@@ -270,7 +271,11 @@ class ApprovalStore:
                 else:
                     self._primary = self.sqlite_store
         await self._key_stored_digests()
-        await self._digest_legacy_secret_texts(sqlite_ready=sqlite_ready)
+        try:
+            await self._protect_stored_approvals(stores)
+        except Exception:
+            # An error is logged and the start goes on; the next start tries again.
+            logger.exception("Could not protect stored approvals")
         await self._sweep_arguments(startup=True)
         await self._load_the_pause()
 
@@ -302,15 +307,12 @@ class ApprovalStore:
     async def wait_for_writes(self, timeout: float) -> None:
         """Wait up to ``timeout`` for the store's writes, and log a warning when one outlasts it."""
         deadline = time.monotonic() + timeout
-        while self._writing():
+        # A store write runs, or waits for the lock.
+        while self._lock_users > 0 or self.file_store.arguments_writing():
             if time.monotonic() >= deadline:
                 logger.warning("an approval write outlasted the shutdown's %.0f s wait", timeout)
                 return
             await asyncio.sleep(_WRITES_POLL_SECONDS)
-
-    def _writing(self) -> bool:
-        """Whether a store write runs or waits for the lock."""
-        return self._lock_users > 0 or self.file_store.arguments_writing()
 
     async def _catch_sqlite_up(self) -> None:
         """Copy into SQLite every file record it lacks or holds differently, before SQLite is primary again.
@@ -412,11 +414,7 @@ class ApprovalStore:
                         if self._kept_under_another_key(record.action):
                             if record.status in {"pending", "approved"}:
                                 unreadable += 1
-                            elif (
-                                record.status == "rejected"
-                                and record.decided_via != "agent"
-                                and record.session_id == CONTROLLER_SCOPE
-                            ):
+                            elif self._operators_rejection_in_controller_scope(record):
                                 rejections += 1
                         continue
                     if self._keyed_by_this_process_alone:
@@ -462,17 +460,8 @@ class ApprovalStore:
                 self.file_store.root / DIGEST_KEY_FILE,
             )
 
-    async def _digest_legacy_secret_texts(self, *, sqlite_ready: bool) -> None:
-        """Protect text and reasons in stored approvals; an error is logged and the start goes on."""
-        try:
-            await self._protect_stored_approvals(sqlite_ready=sqlite_ready)
-        except Exception:
-            logger.exception("Could not protect stored approvals")
-
-    async def _protect_stored_approvals(self, *, sqlite_ready: bool) -> None:
-        stores = [self.file_store]
-        if sqlite_ready and self.sqlite_store is not None:
-            stores.append(self.sqlite_store)
+    async def _protect_stored_approvals(self, stores: list[ApprovalStoreBackend]) -> None:
+        """Protect text and reasons in stored approvals, at startup."""
         async with self._locked():
             for store in stores:
                 try:
@@ -480,13 +469,13 @@ class ApprovalStore:
                 except Exception as exc:
                     logger.warning("Could not read approval records for text protection (%s)", type(exc).__name__)
                     continue
-                rewritten = 0
+                rewritten = False
                 for record in records:
                     if not self._should_digest_action_text(record.action, record.field_read):
                         continue
                     action = self._stored_action(record.action, field_read=record.field_read, already_stored=True)
                     reason = record.reason
-                    if record.origin == "action":
+                    if self._hides_reason(record.action, record.field_read, record.origin):
                         action = action.model_copy(update={"reason": HIDDEN_REASON})
                         reason = approval_reason(record.controller_reason, HIDDEN_REASON)
                     if action == record.action and reason == record.reason:
@@ -499,7 +488,7 @@ class ApprovalStore:
                     else:
                         if action.text != record.action.text:
                             self._keep_own_digest(updated)
-                        rewritten += 1
+                        rewritten = True
                 if rewritten and isinstance(store, SQLiteApprovalStore):
                     try:
                         await store.vacuum()
@@ -627,9 +616,7 @@ class ApprovalStore:
         if record.status == "pending" or record.id in self._claims or record.id in self._pause.paused_by:
             return False
         if (
-            record.status == "rejected"
-            and record.decided_via != "agent"
-            and record.session_id == CONTROLLER_SCOPE
+            self._operators_rejection_in_controller_scope(record)
             # Under a key that is gone it matches no call, so it refuses nothing: it goes as an agent's does.
             and not self._kept_under_a_key_that_is_gone(record.action)
         ):
@@ -649,6 +636,12 @@ class ApprovalStore:
             return False
         # Compared in seconds: a timedelta cannot hold more days than the calendar has.
         return age.total_seconds() > self.retention_days * 86400
+
+    @staticmethod
+    def _operators_rejection_in_controller_scope(record: ApprovalRecord) -> bool:
+        """Whether ``record`` is an operator's rejection in controller scope: the kind that can refuse the agent's
+        own approval of the same request there (_operator_rejected)."""
+        return record.status == "rejected" and record.decided_via != "agent" and record.session_id == CONTROLLER_SCOPE
 
     async def list(
         self,
@@ -700,7 +693,7 @@ class ApprovalStore:
                 desired_action = self._stored_action(action, field_read=read)
                 sentence = controller_reason or existing.controller_reason
                 desired_reason = existing.reason
-                if origin == "action" and self._should_digest_action_text(action, read):
+                if self._hides_reason(action, read, origin):
                     desired_action = desired_action.model_copy(update={"reason": HIDDEN_REASON})
                     desired_reason = approval_reason(sentence, HIDDEN_REASON)
                 elif (
@@ -732,7 +725,7 @@ class ApprovalStore:
 
             now = utc_now()
             stored_action = self._stored_action(action, field_read=field_read)
-            if origin == "action" and self._should_digest_action_text(action, field_read):
+            if self._hides_reason(action, field_read, origin):
                 stored_action = stored_action.model_copy(update={"reason": HIDDEN_REASON})
                 reason = HIDDEN_REASON
             approval = ApprovalRecord(
@@ -1066,7 +1059,6 @@ class ApprovalStore:
                     if status == "rejected":
                         # The claim first: a pause write that fails leaves the action stopped.
                         claim.rejection = (comment, decided_via, decided_by)
-                        self._suspend_the_agents_claims()
                         await self._pause_for(approval.id)
                         return Decision(approval, "deferred")
                     if claim.rejection is not None:
@@ -1079,7 +1071,6 @@ class ApprovalStore:
                         return Decision(approval, "withdrawn_paused" if claim.suspended else "withdrawn")
                 conflict = _claim_conflict(approval, claim, decided_via=decided_via, status=status)
                 if status == "rejected" and decided_via != "agent" and approval.decided_via == "agent":
-                    self._suspend_the_agents_claims()
                     await self._pause_for(approval.id)
                     raise ClaimedApprovalError(f"{conflict}, and the agent is paused")
                 raise conflict
@@ -1117,8 +1108,6 @@ class ApprovalStore:
             if decided_via == "agent":
                 await self._persist(approval)
             elif status == "rejected":
-                # Suspend self-approved holds that have not reached their effect.
-                self._suspend_the_agents_claims()
                 await self._pause_for(approval.id)
                 await self._persist(approval)
             else:
@@ -1260,14 +1249,11 @@ class ApprovalStore:
                 code=APPROVAL_SUSPENDED,
             )
 
-    def _suspend_the_agents_claims(self) -> None:
-        """Flag the agent's self-approved holds that have not reached their effect."""
+    async def _pause_for(self, approval_id: str) -> None:
+        """Flag the agent's unstarted self-approved holds, and add an operator's rejection to the agent pause."""
         for claim in self._claims.values():
             if claim.self_approved and not claim.effect:
                 claim.suspended = True
-
-    async def _pause_for(self, approval_id: str) -> None:
-        """Add an operator's rejection to the agent pause."""
         if approval_id not in self._pause.paused_by:
             self._pause = self._pause.model_copy(update={"paused_by": (*self._pause.paused_by, approval_id)})
         if not self._pause_unreadable:
@@ -1387,6 +1373,13 @@ class ApprovalStore:
         if action.sensitive:
             return True
         return action.action == "type" and field_read != "plain"
+
+    def _hides_reason(
+        self, action: BrowserActionDecision, field_read: ApprovalFieldRead, origin: ApprovalOrigin
+    ) -> bool:
+        """Whether an approval keeps no reason of the agent's (HIDDEN_REASON): an action whose text is kept only as
+        a digest, which that reason could quote."""
+        return origin == "action" and self._should_digest_action_text(action, field_read)
 
     def _stored_action(
         self,
