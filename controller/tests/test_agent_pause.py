@@ -377,6 +377,20 @@ class ReapprovalTests(PauseBase):
 
         self.assertEqual((self.page.clicks, await self.status(own)), (1, "executed"))
 
+    async def test_a_reject_under_an_id_its_record_does_not_hold_is_not_found_and_pauses_nothing(self) -> None:
+        rejected = await self.asked(DELETE)
+        other_id = "0123456789ab"
+        stored = self.pause_file.with_name(f"{rejected}.json")
+        stored.with_name(f"{other_id}.json").write_bytes(stored.read_bytes())
+
+        with self.assertRaises(KeyError):
+            await self.manager.reject(other_id, comment="no")
+
+        self.assertEqual(await self.status(rejected), "pending")
+        self.assertFalse(self.store.agent_pause()["paused"])
+        await self.manager.reject(rejected, comment="no")
+        self.assertEqual(self.store.agent_pause()["paused_by"], (rejected,))
+
 
 class WriteFailureTests(PauseBase):
     async def test_a_pause_write_that_fails_on_a_deferred_rejection_is_redone_by_its_give_back(self) -> None:

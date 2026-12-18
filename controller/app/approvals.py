@@ -1041,7 +1041,7 @@ class ApprovalStore:
                 # Before the claim: withdrawing a reject that waits on one is an approve of the same request.
                 self._refuse_self_approval(approval, decided_by)
             if approval.status == "executed":
-                claim = self._claims.get(approval.id) or self._claims.get(approval_id)
+                claim = self._claims.get(approval.id)
                 # Claimed by an action that has not begun, and that a refusal would give
                 # back: an operator's reject waits on the claim and stops the action
                 # (effect_started), and their approve withdraws a reject waiting there.
@@ -1097,7 +1097,7 @@ class ApprovalStore:
                 approval.approved_expires_at = self._expiry_timestamp(now)
             else:
                 approval.approved_expires_at = None
-                self._sensitive_texts.pop(approval_id, None)
+                self._sensitive_texts.pop(approval.id, None)
             if decided_via == "agent":
                 await self._persist(approval)
             elif status == "rejected":
