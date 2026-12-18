@@ -4,7 +4,64 @@ All notable changes to auto-browser are documented here.
 
 ## [Unreleased]
 
-The client, LangChain and MCP bridge packages change only in their READMEs and, for the client, a module docstring.
+## [1.19.2] — 2026-12-18
+
+A patch release over 1.19.1. An operator's rejection pauses the agent's own approvals across the controller, and a
+click or type whose target cannot be read is refused. A new setting and two placeholders set an isolated session's
+takeover URL behind a reverse proxy. Read the upgrade notes first: stop the running controller before you start
+1.19.2, which runs one controller process per approval store. The controller and browser-node images change; the
+client, LangChain and MCP bridge packages change only in version, in their READMEs and, for the client, in a module
+docstring.
+
+### Upgrade notes
+
+- **One controller process per approval store.** Stop the running controller, then start 1.19.2 with one uvicorn
+  worker. The image's command runs one worker; if you start uvicorn yourself, pass `--workers 1` and
+  `--lifespan on`. A start while another process holds the store waits up to 30 s, then stops with a message that
+  names the lock file. A `WEB_CONCURRENCY` above 1 in the controller's environment logs a runtime policy warning at
+  the start. At shutdown the controller waits up to 15 s for the approval store's writes: let your process manager
+  wait for it. The controller's user needs to write in `APPROVAL_ROOT` and in the directory of `STATE_DB_PATH`;
+  leave the lock files it makes there in place.
+- **Keep `APPROVAL_ROOT` and `STATE_DB_PATH` outside `ARTIFACT_ROOT`, `UPLOAD_ROOT` and `AUTH_ROOT`.** A start with
+  `APPROVAL_ROOT`, or the directory of `STATE_DB_PATH`, inside one of them is refused.
+- **An operator's rejection pauses the agent's own approvals** across the controller. With
+  `AUTONOMOUS_APPROVALS=true` the agent's approve is refused, and an action under an approval the agent gave itself
+  is refused while the pause stands; over MCP the refusal carries the code `approval_suspended`, and an agent step
+  carries it in its `execution`. Read the pause at `GET /approvals/agent-pause` and lift it at
+  `POST /approvals/agent-pause/lift`, with a JSON body (`{}`, or one with a `comment`); the lift is audited as
+  `agent_pause_lifted`, and an operator's approve of the rejected approval takes it out of the pause too. Once
+  `API_ADMIN_OPERATORS` is set, only an operator it lists, using a named `API_BEARER_TOKENS` credential, may use
+  the two routes. The pause is kept in `.agent-pause.state` in `APPROVAL_ROOT`: back up `APPROVAL_ROOT` whole, dot
+  files included. An operator's rejection made while `AUTONOMOUS_APPROVALS` is off is held in the pause too: read the
+  pause, and lift it if need be, when you turn `AUTONOMOUS_APPROVALS` on.
+- **A click or type whose target cannot be read is refused.** Over REST the action is answered 409
+  `target_classification_failed` (retryable), an agent step answers HTTP 409, and an agent run ends at that step
+  with status `error`: observe the page again and retry.
+- **Approval answers can carry `controller_reason`.** It holds the controller's own sentence on why it asks, for a
+  click or type whose target the controller reads as a kind other than the agent's label, and for a browser action
+  in the governed profile; `reason` starts with it. Where the approval keeps the typed text hidden, `[REDACTED]`
+  follows in place of the agent's reason; otherwise, for such a click or type, the agent's reason follows, and a
+  governed action's `reason` is the sentence alone.
+- **An operator's rejection in a session is removed once it is older than `APPROVAL_RETENTION_DAYS`,** as other
+  decided approvals are; one in controller scope, or one the agent pause holds, is kept.
+- **In an upload's `file_path` and a session's `storage_state_path`, write a folder of `UPLOAD_ROOT` or `AUTH_ROOT`,
+  or a file in `AUTH_ROOT` itself, as its root lists it.** A name in another case can answer as a missing file, on a
+  disk that ignores case too.
+- **`ISOLATED_TAKEOVER_PATH` is read as a template.** It takes `{port}` and `{session_id}`; a literal brace is
+  written `{{` or `}}`. Another placeholder, a format spec or conversion on one, or an unpaired brace is refused at
+  startup.
+
+### Fixed
+
+- Where an approval keeps the typed text hidden, `[REDACTED]` replaces the agent's reason for it in approval records
+  and events, witness receipts, and step, run and job records.
+- An operator's rejection pauses the agent's own approvals across the controller, until an operator lifts the pause
+  or approves each rejected approval it holds.
+- One controller process holds an approval store: a second process on the same store does not start.
+- A click or type whose target cannot be read is refused (409 `target_classification_failed`, retryable).
+- An MCP tool call the approval guard refuses carries the guard's own `code`, such as `approval_suspended`.
+- The approval, agent job, session and witness stores answer a record only to the id the controller gave it, and a
+  file in a folder of `UPLOAD_ROOT` or `AUTH_ROOT` is found only under the folder name its root lists.
 
 ### Added
 
@@ -25,6 +82,10 @@ The client, LangChain and MCP bridge packages change only in their READMEs and, 
 
 ### Documentation
 
+- **The MCP client guide** describes the agent pause and one controller process per approval store, **the
+  production hardening guide** the pause and what a failed target read answers, **the deployment guide** the one
+  process and the pause file in a backup, and **the LLM adapter guide** what an agent step meets under the pause and
+  on a failed target read. `.env.example` notes the pause and the one process beside the settings they touch.
 - **`docs/responsible-use.md`** covers authorized use, which contributions the project accepts, testing on local
   pages or `example.com`, and how a platform can reach the maintainers privately. The README, `CONTRIBUTING.md`,
   `AGENTS.md`, the pull request and issue templates and the three package READMEs point to it.
