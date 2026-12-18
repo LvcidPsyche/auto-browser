@@ -84,6 +84,7 @@ make release-audit   # launch-prep audit; run before any release PR
 - Build, test and reproduce against local fixture pages (`evals/fixtures/`), never a third-party platform whose terms
   forbid automation: `docs/responsible-use.md`.
 - Security-sensitive changes (auth, isolation, witness receipts, PII scrubbing) follow `SECURITY.md`.
+- Commit messages, comments, docs and `CHANGELOG.md` entries say what the code does.
 
 ## Releases
 
