@@ -676,6 +676,39 @@ def test_the_lifespan_names_the_setting_and_the_directory_of_a_lock_file_it_cann
         assert named in message, message
 
 
+@pytest.mark.parametrize(
+    "stat_error",
+    [
+        NotADirectoryError(errno.ENOTDIR, "Not a directory"),
+        PermissionError(errno.EACCES, "Permission denied"),
+    ],
+)
+def test_a_stat_not_a_directory_or_permission_error_names_the_setting_without_opening(tmp_path, stat_error):
+    from app import approval_store_lock, main
+    from app.approval_store_lock import lock_paths
+
+    root = tmp_path / "approvals"
+    db_path = tmp_path / "blocked" / "state.db"
+    ((_, _), (db_lock, _)) = lock_paths(str(root), str(db_path))
+    real_stat = os.stat
+
+    def failing_stat(target, *args, **kwargs):
+        if isinstance(target, (str, os.PathLike)) and Path(target) == db_lock:
+            raise stat_error
+        return real_stat(target, *args, **kwargs)
+
+    with ExitStack() as stack:
+        _in_this_process(stack, main, root, db_path)
+        opened = stack.enter_context(patch.object(approval_store_lock, "_opened", wraps=approval_store_lock._opened))
+        stack.enter_context(patch.object(os, "stat", failing_stat))
+        with pytest.raises(RuntimeError) as refused:
+            asyncio.run(_start_and_stop(main))
+    message = str(refused.value)
+    for named in ("STATE_DB_PATH", str(db_lock.parent), "can write in"):
+        assert named in message, message
+    assert not any(call.args[0] == db_lock for call in opened.call_args_list), opened.call_args_list
+
+
 def test_a_start_whose_stat_of_a_lock_file_this_process_holds_fails_opens_no_second_handle_on_it(tmp_path):
     from app import approval_store_lock, main
     from app.approval_store_lock import lock_paths
