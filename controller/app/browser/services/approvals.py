@@ -186,9 +186,12 @@ class BrowserApprovalService:
         decided_via: ApprovalDecider = "operator",
     ) -> dict[str, Any]:
         await self._accessible(approval_id)
-        approval = await self.manager.approvals.reject(approval_id, comment=comment, decided_via=decided_via)
-        if approval.status == "executed":
-            # Claimed by an action that has not begun (ApprovalStore._transition).
+        decision = await self.manager.approvals.decide(
+            approval_id, status="rejected", comment=comment, decided_via=decided_via
+        )
+        approval = decision.record
+        if decision.on_claim == "deferred":
+            # Claimed by an action that has not begun (ApprovalStore.decide).
             await self.manager.audit.append(
                 event_type="approval_decision",
                 status="deferred",

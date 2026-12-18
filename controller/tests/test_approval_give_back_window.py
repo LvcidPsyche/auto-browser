@@ -118,6 +118,64 @@ class GiveBackWindowTests(ClaimWindowBase):
         self.assertEqual(self.page.clicks, 0)
 
 
+class RejectQueuedBehindTheClaimTests(ClaimWindowBase):
+    """An operator's reject queued on the store lock behind a claim finds the hold already able to give back, so it
+    waits on the claim instead of being refused as spent."""
+
+    async def until(self, condition: Any) -> None:
+        deadline = asyncio.get_running_loop().time() + WAIT_SECONDS
+        while not condition():
+            if asyncio.get_running_loop().time() > deadline:
+                self.fail("condition not met")
+            await asyncio.sleep(0.01)
+
+    async def test_a_reject_waiting_on_the_lock_while_the_claim_is_written_waits_on_the_claim(self) -> None:
+        decision, approval_id = await self.approved_click()
+        store = self.manager.approvals
+        writing, release = asyncio.Event(), asyncio.Event()
+        write = store._write
+
+        async def held(approval: Any) -> None:
+            if approval.id == approval_id and approval.status == "executed" and not release.is_set():
+                writing.set()
+                await release.wait()
+            await write(approval)
+
+        store._write = held  # type: ignore[method-assign]
+        reached, go = asyncio.Event(), asyncio.Event()
+
+        async def snapshot(*_: Any, **__: Any) -> dict[str, Any]:
+            if not go.is_set():
+                reached.set()
+                await go.wait()
+            return {"url": self.page.url}
+
+        self.manager._light_snapshot = snapshot  # type: ignore[method-assign]
+        task = asyncio.create_task(self.manager.execute_decision(SESSION, decision, approval_id=approval_id))
+        await asyncio.wait_for(writing.wait(), WAIT_SECONDS)  # the claim holds the store lock while it writes
+        reject = asyncio.create_task(self.manager.reject(approval_id, comment="stop"))
+        await self.until(lambda: store._lock_users >= 2)  # the reject waits for the lock
+        release.set()
+        answer = await asyncio.wait_for(reject, WAIT_SECONDS)
+        go.set()
+        with self.assertRaises(BrowserActionError):
+            await asyncio.wait_for(task, WAIT_SECONDS)
+
+        self.assertIn("the rejection stops the action unless it has begun", answer["message"])
+        self.assertEqual((self.page.clicks, await self.status(approval_id)), (0, "rejected"))
+
+    async def test_a_direct_claim_that_may_give_back_takes_a_reject(self) -> None:
+        _, approval_id = await self.approved_click()
+        store = self.manager.approvals
+        hold = await store.claim_execution(approval_id, may_give_back=True)
+        try:
+            self.assertTrue(hold.may_give_back)
+            decision = await store.decide(approval_id, status="rejected", comment="no", decided_via="operator")
+            self.assertEqual((decision.on_claim, decision.record.status), ("deferred", "executed"))
+        finally:
+            store.release_execution(hold, spent=True)
+
+
 class ClaimMessageTests(ClaimWindowBase):
     """What a decision or a second execution is told about an approval its action holds."""
 

@@ -99,17 +99,17 @@ async def test_unapproved_and_rejected_approvals_cannot_execute(store: ApprovalS
     with pytest.raises(PermissionError, match="is not approved"):
         await store.require_approved(approval_id=rejected.id, session_id="s1", kind="upload", action=_action("el-2"))
     with pytest.raises(PermissionError):
-        await store.mark_executed(rejected.id)
+        store.release_execution(await store.claim_execution(rejected.id), spent=True)
 
 
 @pytest.mark.asyncio
 async def test_an_approval_cannot_be_executed_twice(store: ApprovalStore) -> None:
     approval = await _pending(store)
     await store.approve(approval.id)
-    await store.mark_executed(approval.id)
+    store.release_execution(await store.claim_execution(approval.id), spent=True)
 
     with pytest.raises(PermissionError):
-        await store.mark_executed(approval.id)
+        store.release_execution(await store.claim_execution(approval.id), spent=True)
 
 
 @pytest.mark.asyncio
