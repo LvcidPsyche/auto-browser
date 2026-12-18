@@ -765,7 +765,7 @@ class ApprovalStoreSQLiteTests(unittest.IsolatedAsyncioTestCase):
                 )
 
             with self.assertRaises(PermissionError):
-                await store.mark_executed(approval.id)
+                store.release_execution(await store.claim_execution(approval.id), spent=True)
 
 
 class GovernedToolCallBindingTests(unittest.IsolatedAsyncioTestCase):

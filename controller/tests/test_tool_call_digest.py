@@ -554,7 +554,7 @@ class StoredDigestTests(unittest.IsolatedAsyncioTestCase):
                 hold.gives_back_on_its_own = True
                 self.assertEqual((await restarted.give_back(hold)).status, "approved")
                 restarted.release_execution(hold, spent=False)
-                await restarted.mark_executed(asked["run"].id)
+                restarted.release_execution(await restarted.claim_execution(asked["run"].id), spent=True)
                 self.assertNotIn(plain["run"], self._raw(backend))
                 await restarted.approve(asked["rejected"].id)
                 self.assertNotIn(plain["rejected"], self._raw(backend))

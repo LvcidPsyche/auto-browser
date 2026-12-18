@@ -91,6 +91,11 @@ class ExecutionHold:
         # before the write, the give-back writes only when this is true (ApprovalStore.give_back).
         self.gives_back_on_its_own = False
 
+    @property
+    def may_still_give_back(self) -> bool:
+        """Whether a refusal still gives the approval back: a block that may give back, with nothing begun."""
+        return self.may_give_back and not self.effect
+
 
 # The current task's holds, by approval id. An approved action passes through
 # several layers that each check the approval (the MCP gateway, the
@@ -276,7 +281,7 @@ def executed_refusal(approval: ApprovalRecord, claim: ExecutionHold | None) -> P
     approval; the claim was then refused before its effect and given back, and
     one action had two live approvals.
     """
-    if claim is not None and claim.may_give_back and not claim.effect:
+    if claim is not None and claim.may_still_give_back:
         return PermissionError(
             f"approval {approval.id} is claimed by an action that has not begun: wait for that call's answer; "
             "if the action is refused before it begins, the approval comes back and that answer says so; "
@@ -398,7 +403,7 @@ def _gives_back(hold: ExecutionHold, ended: BaseException | None) -> bool:
     reject waits on the hold. Another exception with no reject waiting leaves
     the approval spent.
     """
-    if not hold.may_give_back or hold.effect:
+    if not hold.may_still_give_back:
         return False
     return hold.rejection is not None or _gives_back_on_its_own(hold, ended)
 
@@ -406,10 +411,7 @@ def _gives_back(hold: ExecutionHold, ended: BaseException | None) -> bool:
 def _gives_back_on_its_own(hold: ExecutionHold, ended: BaseException | None) -> bool:
     """Whether the ending alone gives the approval back, without an operator's reject waiting on it.
 
-    Its guard repeats _gives_back's, which both callers pass first, so it stays correct if called alone.
-    """
-    if not hold.may_give_back or hold.effect:
-        return False
+    Asked only once _gives_back's guard has passed (a block that may give back, with no effect)."""
     return isinstance(ended, asyncio.CancelledError) or (ended is not None and ended is hold.refusal)
 
 
@@ -466,7 +468,7 @@ async def held_for_execution(store: Any, approval_id: str, *, may_give_back: boo
     before it runs an action) would be given back on a refusal after its change.
     """
     try:
-        hold = await store.claim_execution(approval_id)
+        hold = await store.claim_execution(approval_id, may_give_back=may_give_back)
     except Exception as exc:
         # Inside an outer layer's hold this is a refusal before anything ran,
         # whatever it is: an approval not approved, or one that does not exist.
@@ -475,8 +477,6 @@ async def held_for_execution(store: Any, approval_id: str, *, may_give_back: boo
     if hold is None:
         yield
         return
-    # Set before anything is awaited, so an operator's reject never sees the hold without it.
-    hold.may_give_back = may_give_back
     spent = True
 
     async def give_back(ended: BaseException | None) -> None:

@@ -16,6 +16,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from app.approval_execution import ClaimedApprovalError
 from app.approvals import ApprovalRefusal, ApprovalStore, effect_started, held_for_execution, refused_before_effect
 from app.models import BrowserActionDecision
 
@@ -301,6 +302,65 @@ class HoldTests(unittest.IsolatedAsyncioTestCase):
             effect_started()
 
         self.assertEqual(await self.status(), "executed")
+
+
+class RejectOnEachStateTests(unittest.IsolatedAsyncioTestCase):
+    """A reject's Decision.on_claim is "deferred" exactly when its record stays executed."""
+
+    CLAIMED = {"claimed", "claimed-no-give-back", "claimed-effect", "spent"}
+
+    async def asyncSetUp(self) -> None:
+        self.tempdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tempdir.cleanup)
+        self.store = ApprovalStore(Path(self.tempdir.name) / "approvals")
+        await self.store.startup()
+        self.count = 0
+
+    async def asked(self, state: str) -> str:
+        self.count += 1
+        action = ACTION.model_copy(update={"selector": f"#pay-{self.count}"})
+        approval = await self.store.create_or_reuse_pending(
+            session_id=SESSION, kind="payment", reason="r", action=action
+        )
+        if state == "approved" or state in self.CLAIMED:
+            await self.store.approve(approval.id)
+        elif state == "rejected":
+            await self.store.reject(approval.id)
+        return approval.id
+
+    async def test_on_claim_and_the_record_status_after_a_reject_in_each_state(self) -> None:
+        seen: dict[str, object] = {}
+        for state in ("pending", "approved", "rejected", "claimed", "claimed-no-give-back", "claimed-effect", "spent"):
+            approval_id = await self.asked(state)
+            hold = None
+            if state in self.CLAIMED:
+                hold = await self.store.claim_execution(approval_id)
+                hold.may_give_back = state != "claimed-no-give-back"
+                hold.effect = state == "claimed-effect"
+                if state == "spent":
+                    self.store.release_execution(hold, spent=True)
+                    hold = None
+            try:
+                decision = await self.store.decide(approval_id, status="rejected", comment="no", decided_via="operator")
+            except ClaimedApprovalError:
+                seen[state] = "refused"
+            else:
+                seen[state] = (decision.on_claim, decision.record.status)
+            finally:
+                if hold is not None:
+                    self.store.release_execution(hold, spent=True)
+        self.assertEqual(
+            seen,
+            {
+                "pending": (None, "rejected"),
+                "approved": (None, "rejected"),
+                "rejected": (None, "rejected"),
+                "claimed": ("deferred", "executed"),
+                "claimed-no-give-back": "refused",
+                "claimed-effect": "refused",
+                "spent": "refused",
+            },
+        )
 
 
 if __name__ == "__main__":

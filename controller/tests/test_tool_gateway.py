@@ -1041,7 +1041,9 @@ class ToolGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.manager.require_governed_approval.assert_awaited_once()
         page.evaluate.assert_awaited_once()
         # The claim spends the approval; the hold it returns is released, still spent, once the call returns.
-        self.manager.approvals.claim_execution.assert_awaited_once_with("approval-governed-storage-1")
+        self.manager.approvals.claim_execution.assert_awaited_once_with(
+            "approval-governed-storage-1", may_give_back=False
+        )
         self.manager.approvals.release_execution.assert_called_once_with(
             self.manager.approvals.claim_execution.return_value, spent=True
         )

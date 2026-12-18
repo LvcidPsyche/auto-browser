@@ -876,7 +876,7 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
             ids.append(approval.id)
             if days is not None:
                 await earlier.approve(approval.id)
-                await earlier.mark_executed(approval.id)
+                earlier.release_execution(await earlier.claim_execution(approval.id), spent=True)
                 await _age(earlier, approval.id, days=days)
         return ids[0], ids[1], ids[2]
 

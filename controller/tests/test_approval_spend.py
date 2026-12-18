@@ -779,8 +779,8 @@ class NestedHoldTests(SpendBase):
         store = self.manager.approvals
         claim = store.claim_execution
 
-        async def claim_then_expire(claimed_id: str):
-            hold = await claim(claimed_id)
+        async def claim_then_expire(claimed_id: str, *, may_give_back: bool = False):
+            hold = await claim(claimed_id, may_give_back=may_give_back)
             approval = await store.get(claimed_id)
             approval.approved_expires_at = PAST
             await store.file_store.upsert(approval)

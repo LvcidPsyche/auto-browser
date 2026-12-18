@@ -773,7 +773,7 @@ class ApprovalStore:
     ) -> ApprovalRecord:
         return (await self.decide(approval_id, status="rejected", comment=comment, decided_via=decided_via)).record
 
-    async def claim_execution(self, approval_id: str) -> ExecutionHold | None:
+    async def claim_execution(self, approval_id: str, *, may_give_back: bool = False) -> ExecutionHold | None:
         """Spend an approved approval on the execution about to start, or refuse.
 
         An approval authorizes one action. It used to be reserved in memory and
@@ -795,6 +795,8 @@ class ApprovalStore:
         it: a cancellation during the write is put on the hold (claim_cancelled),
         and held_for_execution ends the block as that cancellation. Raised there,
         it left the approval executed with no hold, no audit entry and nothing run.
+
+        ``may_give_back`` (held_for_execution's) is set on the hold as it is made, under the lock.
         """
         if _active_hold(approval_id) is not None:
             return None
@@ -802,6 +804,7 @@ class ApprovalStore:
             approval, cancelled = await self._mark_executed(approval_id)
             # Made with the write, under the lock: a decision that reads the record next finds the claim.
             hold = ExecutionHold(approval_id, approval.origin)
+            hold.may_give_back = may_give_back
             hold.hides_text = approval.action.action == "type" and self._stored_text_digest(approval) is not None
             hold.self_approved = approval.decided_via == "agent"
             hold.claim_cancelled = cancelled
@@ -820,15 +823,11 @@ class ApprovalStore:
         except OSError:
             logger.warning("could not remove the arguments of approval %s", approval_id, exc_info=True)
 
-    def revoke_execution(self, hold: ExecutionHold) -> None:
-        """Stop a hold from counting, in every task carrying it: none of them can act under it now."""
+    def release_execution(self, hold: ExecutionHold, *, spent: bool) -> None:
+        """End a hold: no task still carrying it can act under it, or counts as holding the approval."""
         hold.active = False
         if self._claims.get(hold.approval_id) is hold:
             del self._claims[hold.approval_id]
-
-    def release_execution(self, hold: ExecutionHold, *, spent: bool) -> None:
-        """End a hold: a task still carrying it no longer counts as holding the approval."""
-        self.revoke_execution(hold)
         held = _HELD_APPROVALS.get()
         if held.get(hold.approval_id) is hold:
             _HELD_APPROVALS.set({key: value for key, value in held.items() if key != hold.approval_id})
@@ -948,13 +947,6 @@ class ApprovalStore:
         except Exception:
             logger.exception("could not audit the rejection of approval %s that did not apply", hold.approval_id)
 
-    async def mark_executed(self, approval_id: str) -> ApprovalRecord:
-        async with self._locked():
-            approval, cancelled = await self._mark_executed(approval_id)
-        if cancelled:
-            raise asyncio.CancelledError
-        return approval
-
     async def _mark_executed(self, approval_id: str) -> tuple[ApprovalRecord, bool]:
         """Mark an approved approval executed, under the lock: the record, and whether the caller was cancelled.
 
@@ -1055,7 +1047,7 @@ class ApprovalStore:
                 # So too while the claim is being given back (no longer active): the
                 # give-back reads the hold's rejection under this lock, after this.
                 # A tool call's claim never gives back, so nothing could apply a reject to it.
-                if decided_via != "agent" and claim is not None and claim.may_give_back and not claim.effect:
+                if decided_via != "agent" and claim is not None and claim.may_still_give_back:
                     if status == "rejected":
                         # The claim first: a pause write that fails leaves the action stopped.
                         claim.rejection = (comment, decided_via, decided_by)
