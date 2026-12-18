@@ -1,4 +1,4 @@
-"""Auth profile saves omit site-specific platform guesses while preserving legacy metadata on read."""
+"""Auth profile saves omit site-specific platform fields while preserving existing metadata on read."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from tests.test_browser_manager_create_session import _settings
 
 
 class AuthProfileMetadataFieldsTests(unittest.IsolatedAsyncioTestCase):
-    async def test_save_omits_platform_and_legacy_read_keeps_existing_keys(self) -> None:
+    async def test_save_omits_platform_and_read_keeps_existing_keys(self) -> None:
         self.assertFalse(hasattr(BrowserAuthProfileService, "current_platform"))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -43,12 +43,12 @@ class AuthProfileMetadataFieldsTests(unittest.IsolatedAsyncioTestCase):
             saved = await manager.auth_profiles.save_for_session(session, "acct")
             self.assertNotIn("platform", saved["metadata"])
 
-            # Existing profile files that still carry "platform" keep it when read.
+            # Previously saved profile files that still carry "platform" keep it when read.
             meta_path = manager.auth_profiles.metadata_path("acct", create=False)
-            legacy = json.loads(meta_path.read_text(encoding="utf-8"))
-            legacy["platform"] = "legacy-site"
-            meta_path.write_text(json.dumps(legacy), encoding="utf-8")
-            self.assertEqual(manager.auth_profiles.read_metadata("acct").get("platform"), "legacy-site")
+            existing = json.loads(meta_path.read_text(encoding="utf-8"))
+            existing["platform"] = "example-site"
+            meta_path.write_text(json.dumps(existing), encoding="utf-8")
+            self.assertEqual(manager.auth_profiles.read_metadata("acct").get("platform"), "example-site")
 
 
 if __name__ == "__main__":

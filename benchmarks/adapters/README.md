@@ -12,7 +12,7 @@ revision and deterministic subset are pinned (see the lane's manifest
 
 ## Field mapping
 
-Source is `AgentRunResult` (`provider`, `model`, `goal`, `workflow_profile`,
+Source is `AgentRunResult` (`provider`, `model`, `goal`,
 `status`, `steps[]`, `final_session`). `final_session` is the session summary
 (`current_url`, `auth_profile`, `artifact_dir`, `trace_path`, ...).
 
