@@ -9,6 +9,7 @@ import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -92,13 +93,19 @@ async def test_a_start_goes_on_when_the_stored_approvals_pass_raises(tmp_path: P
     store = ApprovalStore(tmp_path / "approvals")
     await store.startup()
     await store.file_store.upsert(_pending_secret_approval("d" * 12, action))
+    delete = BrowserActionDecision(action="click", reason="delete", selector="#delete", risk_category="destructive")
+    rejected = await store.create_or_reuse_pending(session_id="s1", kind="destructive", reason="r", action=delete)
+    await store.reject(rejected.id, comment="no")
+    restarted = ApprovalStore(tmp_path / "approvals")
 
-    with patch.object(store, "_stored_action", side_effect=RuntimeError("unexpected")) as stored_action:
-        await store.startup()
+    with patch.object(restarted, "_stored_action", side_effect=RuntimeError("unexpected")) as stored_action:
+        await restarted.startup()
 
     stored_action.assert_called()
 
-    assert (await store.get("d" * 12)).status == "pending"
+    assert (await restarted.get("d" * 12)).status == "pending"
+    # The rest of the start ran: the agent pause is read back.
+    assert restarted.agent_pause()["paused_by"] == (rejected.id,)
 
 
 async def test_approval_startup_protects_stored_reasons(tmp_path: Path) -> None:
@@ -128,6 +135,46 @@ async def test_approval_startup_protects_stored_reasons(tmp_path: Path) -> None:
         assert record.status == "pending" and record.updated_at == file_record.updated_at
     assert (await store.get(sqlite_record.id)).action.text == sqlite_record.action.text
     assert await store.get(plain.id) == plain
+
+
+async def _a_secret_in_sqlite_only(tmp_path: Path) -> tuple[ApprovalStore, ApprovalRecord, tuple[str, ...]]:
+    """A started store over a file root and SQLite, and an approval of a secret type that SQLite alone holds."""
+    action, variants = _type_fixture()
+    store = ApprovalStore(tmp_path / "approvals", db_path=tmp_path / "state.sqlite3")
+    await store.startup()
+    record = _pending_secret_approval("e" * 12, action)
+    await store.sqlite_store.upsert(record)
+    return store, record, variants
+
+
+def _protected(stored: ApprovalRecord, variants: tuple[str, ...]) -> bool:
+    return (
+        stored.reason == stored.action.reason == "[REDACTED]"
+        and (stored.action.text or "").startswith(SENSITIVE_TEXT_PREFIX)
+        and not any(variant in stored.model_dump_json() for variant in variants)
+    )
+
+
+async def test_a_start_whose_sqlite_could_not_catch_up_still_protects_the_records_sqlite_holds(tmp_path: Path) -> None:
+    store, record, variants = await _a_secret_in_sqlite_only(tmp_path)
+
+    with patch.object(store, "_catch_sqlite_up", side_effect=RuntimeError("behind")):
+        await store.startup()
+
+    assert store._primary is store.file_store
+    assert _protected(await store.sqlite_store.get(record.id), variants)
+
+
+async def test_a_start_whose_sqlite_did_not_start_leaves_its_records_for_the_next_start(tmp_path: Path) -> None:
+    store, record, variants = await _a_secret_in_sqlite_only(tmp_path)
+
+    with patch.object(store.sqlite_store, "startup", side_effect=OSError("unavailable")):
+        await store.startup()
+
+    left = await store.sqlite_store.get(record.id)
+    assert (left.reason, left.action.text) == (record.reason, record.action.text)
+    await store.startup()
+    assert _protected(await store.sqlite_store.get(record.id), variants)
 
 
 async def test_job_startup_protects_approval_and_checkpoint_reasons(tmp_path: Path) -> None:
@@ -190,6 +237,67 @@ async def test_job_startup_protects_a_type_checkpoint_with_no_result(tmp_path: P
             "reason": "[REDACTED]",
         },
     ]
+
+
+# What a stored type step typed, and the agent's reason, which quotes it.
+TYPED = "4111-1111-1111-1111"
+AGENTS_REASON = f"type the card number {TYPED}"
+DIGEST = SENSITIVE_TEXT_PREFIX + "a" * 64
+
+
+def _typed_step(*, text: str = TYPED, raw_text: str | None = "raw", **step: Any) -> dict[str, Any]:
+    """A type step as a job file keeps it: the agent's decision and raw answer, and what ``step`` adds."""
+    return {"decision": {"action": "type", "text": text, "reason": AGENTS_REASON}, "raw_text": raw_text, **step}
+
+
+def _with_approval_copy(text: str, *, sensitive: bool) -> dict[str, Any]:
+    """A step's execution with the copy of its approval it carries, for a field that read plain."""
+    action = {"action": "type", "text": text, "sensitive": sensitive, "reason": AGENTS_REASON}
+    return {"approval": {"origin": "action", "field_read": "plain", "reason": AGENTS_REASON, "action": action}}
+
+
+@pytest.mark.parametrize(
+    ("result", "shown_text"),
+    [
+        pytest.param(
+            {"steps": [_typed_step(execution={"target": {"text_redacted": True}})]}, None, id="target-text-redacted"
+        ),
+        pytest.param({"steps": [_typed_step(text="[REDACTED]", raw_text=None)]}, None, id="text-redacted"),
+        pytest.param(
+            {"steps": [_typed_step(execution=_with_approval_copy(TYPED, sensitive=True))]},
+            "[REDACTED]",
+            id="sensitive-approval-copy",
+        ),
+        pytest.param(
+            {"steps": [_typed_step(execution=_with_approval_copy(DIGEST, sensitive=True))]},
+            DIGEST,
+            id="sensitive-approval-copy-kept-as-a-digest",
+        ),
+        pytest.param(
+            {"steps": [_typed_step(execution=_with_approval_copy(DIGEST, sensitive=False))]},
+            "[REDACTED]",
+            id="approval-copy-kept-as-a-digest",
+        ),
+        pytest.param(_typed_step(execution={"text_redacted": True}), None, id="single-step-result"),
+    ],
+)
+async def test_job_startup_hides_the_agents_reason_in_each_stored_step_shape(
+    tmp_path: Path, result: dict[str, Any], shown_text: str | None
+) -> None:
+    path = tmp_path / "job.json"
+    path.write_text(json.dumps({"result": result, "checkpoints": []}), encoding="utf-8")
+
+    await AgentJobStore(tmp_path).startup()
+
+    saved = path.read_text(encoding="utf-8")
+    assert TYPED not in saved
+    saved_result = json.loads(saved)["result"]
+    step = saved_result["steps"][0] if "steps" in saved_result else saved_result
+    assert step["decision"]["reason"] == "[REDACTED]"
+    if shown_text is not None:
+        approval = step["execution"]["approval"]
+        shown = (approval["action"]["text"], approval["action"]["reason"], approval["reason"])
+        assert shown == (shown_text, "[REDACTED]", "[REDACTED]")
 
 
 async def test_hidden_type_reason_in_run_and_job(tmp_path: Path) -> None:

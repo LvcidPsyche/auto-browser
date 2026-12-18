@@ -9,7 +9,9 @@ from unittest.mock import AsyncMock, patch
 import httpx
 from playwright.async_api import Error as PlaywrightError
 
-from app.approvals import ApprovalRequiredError
+from app.approval_execution import ApprovalRefusal
+from app.approvals import APPROVAL_SUSPENDED, ApprovalRequiredError
+from app.browser.click_target import TargetClassificationFailed
 from app.models import ApprovalRecord, BrowserActionDecision, ResumeCheckpoint
 from app.orchestrator import BrowserOrchestrator
 from app.providers.base import ProviderAPIError, ProviderDecision
@@ -292,6 +294,40 @@ class BrowserOrchestratorLoopGuardTests(unittest.IsolatedAsyncioTestCase):
                 written = logged.records[0].getMessage()
                 self.assertIn(type(exc).__name__, written)
                 self.assertIn(path, written)
+
+    async def _step_failing_at_the_action(self, exc: Exception):
+        self.manager.execute_decision = AsyncMock(side_effect=exc)
+        orchestrator = BrowserOrchestrator(self.manager, StaticRegistry(RepeatingAdapter()))
+        with self.assertLogs("app.orchestrator", level="ERROR"):
+            result = await orchestrator.step(session_id="session-1", provider_name="openai", goal="Click")
+        self.manager.execute_decision.assert_awaited_once()
+        return result
+
+    async def test_a_step_whose_target_could_not_be_classified_answers_409_and_the_refusals_message(self) -> None:
+        result = await self._step_failing_at_the_action(TargetClassificationFailed("click"))
+
+        self.assertEqual(
+            (result.status, result.error_code, result.error, result.execution),
+            ("error", 409, "Could not classify the page target. Observe the page again and retry.", None),
+        )
+
+    async def test_a_step_whose_self_approval_is_suspended_answers_the_refusals_text_and_code(self) -> None:
+        refused = ApprovalRefusal("approval abc waits for an operator", code=APPROVAL_SUSPENDED)
+
+        result = await self._step_failing_at_the_action(refused)
+
+        self.assertEqual(
+            (result.status, result.error_code, result.error, result.execution),
+            ("error", None, "approval abc waits for an operator", {"code": APPROVAL_SUSPENDED}),
+        )
+
+    async def test_any_other_failure_at_the_action_answers_the_fixed_error_and_no_execution(self) -> None:
+        result = await self._step_failing_at_the_action(RuntimeError("boom"))
+
+        self.assertEqual(
+            (result.status, result.error_code, result.error, result.execution),
+            ("error", None, "Agent step failed", None),
+        )
 
     async def test_governed_workflow_profile_blocks_write_without_approval(self) -> None:
         approval = ApprovalRecord(

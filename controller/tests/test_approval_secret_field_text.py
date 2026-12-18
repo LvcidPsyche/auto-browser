@@ -136,6 +136,8 @@ async def test_hidden_approval_reasons_in_records_and_events(tmp_path: Path, cas
 async def test_hidden_approval_keeps_the_controller_sentence(tmp_path: Path, source: str) -> None:
     manager = _typing_manager(tmp_path)
     await manager.approvals.startup()
+    await manager.witness.startup()
+    manager.settings.witness_enabled = True
     reason = f"The agent's reason: {TEXT.upper()}"
     decision = BrowserActionDecision(action="type", selector="#pw", text=TEXT, reason=reason, risk_category="write")
     classified = {"tag": "button", "type": "button", "labels": ["Pay now"]}
@@ -161,6 +163,11 @@ async def test_hidden_approval_keeps_the_controller_sentence(tmp_path: Path, sou
     assert record.reason.endswith("The agent's reason: [REDACTED]")
     assert record.action.reason == "[REDACTED]"
     assert TEXT.upper() not in record.model_dump_json()
+    if source == "governed":  # Its receipt is standard; the others' are restricted, which withholds the reason.
+        (receipt,) = [r for r in await manager.witness.list("s1") if r.event_type == "approval"]
+        assert receipt.evidence_mode == "standard"
+        assert receipt.approval.reason == receipt.metadata["reason"] == record.reason
+        assert TEXT.upper() not in receipt.model_dump_json()
     await manager.approvals.startup()
     assert (await manager.approvals.get(record.id)).reason == record.reason
 

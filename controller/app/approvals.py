@@ -1101,6 +1101,7 @@ class ApprovalStore:
             if decided_via == "agent":
                 await self._persist(approval)
             elif status == "rejected":
+                # The pause first: if the record's write then fails, the agent stays paused.
                 await self._pause_for(approval.id)
                 await self._persist(approval)
             else:
