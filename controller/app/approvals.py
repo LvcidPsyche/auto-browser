@@ -15,7 +15,9 @@ from typing import Any, Literal
 from uuid import uuid4
 
 from .approval_backends import (
+    AGENT_PAUSE_FILE,
     DIGEST_KEY_FILE,
+    AgentPause,
     ApprovalStoreBackend,
     FileApprovalStore,
     SQLiteApprovalStore,
@@ -26,6 +28,7 @@ from .approval_display import HIDDEN_REASON, UNBOUND_FIELDS, approval_provenance
 # The execution side moved to approval_execution.py; importers keep reaching it here.
 from .approval_execution import (
     _HELD_APPROVALS,
+    APPROVAL_SUSPENDED,
     ApprovalRefusal,
     ApprovalRequiredError,
     ClaimedApprovalError,
@@ -59,6 +62,7 @@ from .utils import UTC, error_text_for_log, utc_now
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "APPROVAL_SUSPENDED",
     "CONTROLLER_SCOPE",
     "SENSITIVE_TEXT_PREFIX",
     "SENSITIVE_TEXT_RETENTION",
@@ -107,6 +111,8 @@ _ORIGIN_NAMES: dict[str, str] = {"action": "a browser action", "tool_call": "a t
 # What reading a stored time raises when it holds none (_parse_timestamp). OSError: a time with no offset is read as
 # local time, which Windows refuses before 1970 or far ahead.
 _UNREADABLE_TIME = (ValueError, OverflowError, OSError)
+# The agent pause a store holds with no pause file (ApprovalStore._pause).
+_NO_PAUSE = AgentPause(version=1, paused_by=(), lifted_at=None, lifted_by=None)
 
 
 def _text_sha256(text: str) -> str:
@@ -133,7 +139,10 @@ class Decision:
 
     ``deferred``: a reject put on a claim that has not begun, which stops the
     action. ``withdrawn``: an approve that took that reject back while the action
-    may still start. ``withdrawn_after_refusal``: one that took it back once the
+    may still start. ``withdrawn_paused``: one that took it back from an action
+    holding an approval the agent gave itself while another rejection by an
+    operator pauses the agent (ApprovalStore._agent_paused): the action is refused
+    before it begins, and the approval comes back approved. ``withdrawn_after_refusal``: one that took it back once the
     action had already been refused (by that rejection, or before it began for
     another reason), so the approval goes back to approved without the action.
     ``withdrawn_spent``: one that took it back once the action had ended with an
@@ -141,7 +150,9 @@ class Decision:
     """
 
     record: ApprovalRecord
-    on_claim: Literal["deferred", "withdrawn", "withdrawn_after_refusal", "withdrawn_spent"] | None = None
+    on_claim: (
+        Literal["deferred", "withdrawn", "withdrawn_paused", "withdrawn_after_refusal", "withdrawn_spent"] | None
+    ) = None
 
 
 class ApprovalStoresUntrusted(RuntimeError):
@@ -221,6 +232,10 @@ class ApprovalStore:
         # whose action has not started. In memory: a reject sent to another
         # worker or replica than the one running the action is refused as before.
         self._claims: dict[str, ExecutionHold] = {}
+        # The agent pause, as AGENT_PAUSE_FILE holds it: read at a start, and changed under the lock (_agent_paused).
+        self._pause = _NO_PAUSE
+        # Set when a start could not read that file: the agent is paused, and the file stays as it is for a lift.
+        self._pause_unreadable = False
 
     async def startup(self) -> None:
         await self.file_store.startup()
@@ -252,6 +267,23 @@ class ApprovalStore:
         await self._key_stored_digests()
         await self._digest_legacy_secret_texts(sqlite_ready=sqlite_ready)
         await self._sweep_arguments(startup=True)
+        await self._load_the_pause()
+
+    async def _load_the_pause(self) -> None:
+        """Read the agent pause from AGENT_PAUSE_FILE at a start: none without the file, and paused for one it cannot
+        read, with an ERROR line; the start goes on."""
+        async with self._lock:
+            try:
+                pause = await asyncio.to_thread(self.file_store.read_agent_pause)
+            except (OSError, ValueError) as exc:
+                logger.error(
+                    "approval store: %s cannot be read (%s). The agent's own approvals are paused",
+                    self.file_store.root / AGENT_PAUSE_FILE,
+                    type(exc).__name__,
+                )
+                self._pause_unreadable = True
+                return
+            self._pause = pause or _NO_PAUSE
 
     async def _catch_sqlite_up(self) -> None:
         """Copy into SQLite every file record it lacks or holds differently, before SQLite is primary again.
@@ -337,9 +369,9 @@ class ApprovalStore:
         file ended every operator's rejection stored before 1.18.0 (the next good start's retention then removed it).
 
         Also says, once a start, how many approvals that could still run are kept under a key this process does not
-        hold (_kept_under_another_key), and how many rejections by an operator: nothing else tells an operator
-        before one of the first is refused, or that the others no longer match the call they refused
-        (_operator_rejected).
+        hold (_kept_under_another_key), and how many rejections by an operator in controller scope: nothing else
+        tells an operator before one of the first is refused, or that the others no longer match the call they
+        refused (_operator_rejected).
         """
         try:
             async with self._lock:
@@ -353,7 +385,11 @@ class ApprovalStore:
                         if self._kept_under_another_key(record.action):
                             if record.status in {"pending", "approved"}:
                                 unreadable += 1
-                            elif record.status == "rejected" and record.decided_via != "agent":
+                            elif (
+                                record.status == "rejected"
+                                and record.decided_via != "agent"
+                                and record.session_id == CONTROLLER_SCOPE
+                            ):
                                 rejections += 1
                         continue
                     if self._keyed_by_this_process_alone:
@@ -393,10 +429,10 @@ class ApprovalStore:
             )
         if rejections:
             logger.warning(
-                "approval store: %d operator rejection(s) of tool calls are kept under another key than %s now holds "
-                "(replaced since, or unreadable at an earlier start): they no longer stop an agent's own approval of "
-                "the same call, which matters only under AUTONOMOUS_APPROVALS. Reject the call again when it is asked "
-                "for, turn AUTONOMOUS_APPROVALS off, or restore the key file",
+                "approval store: %d operator rejection(s) of tool calls in controller scope are kept under another key "
+                "than %s now holds (replaced since, or unreadable at an earlier start): they no longer stop an agent's "
+                "own approval of the same call there, which matters only under AUTONOMOUS_APPROVALS. Reject the call "
+                "again when it is asked for, turn AUTONOMOUS_APPROVALS off, or restore the key file",
                 rejections,
                 self.file_store.root / DIGEST_KEY_FILE,
             )
@@ -494,12 +530,12 @@ class ApprovalStore:
                 logger.warning("kept the arguments of approval %s: its decision time cannot be read", approval.id)
             return False
 
-    async def prune_decided(self, *, open_sessions: Iterable[str] = ()) -> int:
+    async def prune_decided(self) -> int:
         """Delete the approvals decided more than ``retention_days`` ago, from both stores: how many went.
 
         Run at startup and by each maintenance sweep. Kept whatever their age: a pending approval; one an
-        execution holds; an approved one that has not expired, which can still run its action; an operator's
-        rejection in controller scope or in a session of ``open_sessions`` (those live in this process), where
+        execution holds; one the agent pause holds (_agent_paused); an approved one that has not expired, which can
+        still run its action; an operator's rejection in controller scope, where
         it still refuses an agent's approval of the same request (_operator_rejected), unless it is a tool
         call's kept under a key that is gone, which matches no request (_kept_under_a_key_that_is_gone: never
         in a process that could not use the key file); and a record whose decision (or, approved, expiry) time
@@ -516,7 +552,7 @@ class ApprovalStore:
         if self.retention_days <= 0:
             return 0
         try:
-            removed, cancelled = await _run_through(self._prune_decided(frozenset(open_sessions)))
+            removed, cancelled = await _run_through(self._prune_decided())
         except Exception:
             logger.exception("the approval retention pass failed; the next one takes what it left")
             return 0
@@ -524,7 +560,7 @@ class ApprovalStore:
             raise asyncio.CancelledError
         return removed
 
-    async def _prune_decided(self, open_sessions: frozenset[str]) -> int:
+    async def _prune_decided(self) -> int:
         async with self._lock:
             if self.sqlite_store is not None and self._primary is not self.sqlite_store:
                 if not self._retention_waits_for_sqlite:
@@ -535,7 +571,7 @@ class ApprovalStore:
                 return 0
             now = datetime.now(UTC)
             records = await self._primary.list()
-            past = [record.id for record in records if self._past_retention(record, now, open_sessions)]
+            past = [record.id for record in records if self._past_retention(record, now)]
             # The files first: a record whose file stays keeps its SQLite record too, so the two agree.
             removed = await self.file_store.remove_many(past)
             if self.sqlite_store is not None:
@@ -561,14 +597,14 @@ class ApprovalStore:
                 logger.exception("could not audit the approval retention pass, which removed %d", len(removed))
         return len(removed)
 
-    def _past_retention(self, record: ApprovalRecord, now: datetime, open_sessions: frozenset[str]) -> bool:
+    def _past_retention(self, record: ApprovalRecord, now: datetime) -> bool:
         """Whether the retention removes ``record``; prune_decided says what it keeps."""
-        if record.status == "pending" or record.id in self._claims:
+        if record.status == "pending" or record.id in self._claims or record.id in self._pause.paused_by:
             return False
         if (
             record.status == "rejected"
             and record.decided_via != "agent"
-            and (record.session_id == CONTROLLER_SCOPE or record.session_id in open_sessions)
+            and record.session_id == CONTROLLER_SCOPE
             # Under a key that is gone it matches no call, so it refuses nothing: it goes as an agent's does.
             and not self._kept_under_a_key_that_is_gone(record.action)
         ):
@@ -749,6 +785,7 @@ class ApprovalStore:
             # Made with the write, under the lock: a decision that reads the record next finds the claim.
             hold = ExecutionHold(approval_id, approval.origin)
             hold.hides_text = approval.action.action == "type" and self._stored_text_digest(approval) is not None
+            hold.self_approved = approval.decided_via == "agent"
             hold.claim_cancelled = cancelled
             self._claims[approval_id] = hold
         _HELD_APPROVALS.set({**_HELD_APPROVALS.get(), approval_id: hold})
@@ -804,6 +841,7 @@ class ApprovalStore:
                 approval.decided_at = now
                 approval.approved_expires_at = None
                 self._sensitive_texts.pop(hold.approval_id, None)
+                await self._write_the_pause_holding(approval.id)
             await self._persist(approval)
         return approval
 
@@ -913,6 +951,7 @@ class ApprovalStore:
         if approval.status != "approved":
             raise PermissionError(f"approval {approval_id} is not approved")
         self._ensure_not_expired(approval)
+        self._refuse_a_suspended_approval(approval)
         now = utc_now()
         approval.status = "executed"
         approval.updated_at = now
@@ -991,7 +1030,7 @@ class ApprovalStore:
                 # Before the claim: withdrawing a reject that waits on one is an approve of the same request.
                 self._refuse_self_approval(approval, decided_by)
             if approval.status == "executed":
-                claim = self._claims.get(approval_id)
+                claim = self._claims.get(approval.id) or self._claims.get(approval_id)
                 # Claimed by an action that has not begun, and that a refusal would give
                 # back: an operator's reject waits on the claim and stops the action
                 # (effect_started), and their approve withdraws a reject waiting there.
@@ -1000,26 +1039,40 @@ class ApprovalStore:
                 # A tool call's claim never gives back, so nothing could apply a reject to it.
                 if decided_via != "agent" and claim is not None and claim.may_give_back and not claim.effect:
                     if status == "rejected":
+                        # The claim first: a pause write that fails leaves the action stopped.
                         claim.rejection = (comment, decided_via, decided_by)
+                        self._suspend_the_agents_claims()
+                        await self._pause_for(approval.id)
                         return Decision(approval, "deferred")
                     if claim.rejection is not None:
+                        await self._unpause_for(approval.id)
                         claim.rejection = None
                         if not claim.active and not claim.gives_back_on_its_own:
                             return Decision(approval, "withdrawn_spent")
-                        refused = claim.stopped or not claim.active or claim.refusal is not None
-                        return Decision(approval, "withdrawn_after_refusal" if refused else "withdrawn")
-                raise _claim_conflict(approval, claim, decided_via=decided_via, status=status)
+                        if claim.stopped or not claim.active or claim.refusal is not None:
+                            return Decision(approval, "withdrawn_after_refusal")
+                        return Decision(approval, "withdrawn_paused" if claim.suspended else "withdrawn")
+                conflict = _claim_conflict(approval, claim, decided_via=decided_via, status=status)
+                if status == "rejected" and decided_via != "agent" and approval.decided_via == "agent":
+                    self._suspend_the_agents_claims()
+                    await self._pause_for(approval.id)
+                    raise ClaimedApprovalError(f"{conflict}, and the agent is paused")
+                raise conflict
             # An operator may change their mind before the action runs; an
             # agent may not overturn a decision, or rejecting would only delay it.
             if decided_via == "agent" and approval.status != "pending":
                 raise PermissionError(f"approval {approval_id} has already been {approval.status}")
-            # Nor by asking again: the same action requested anew is a new
-            # approval, and it stays the operator's to decide.
-            if decided_via == "agent" and status == "approved" and await self._operator_rejected(approval):
-                raise PermissionError(
-                    f"an operator rejected this action in session {approval.session_id}; "
-                    f"only an operator can approve {approval_id}"
-                )
+            # The agent pause reserves approvals for operators.
+            if decided_via == "agent" and status == "approved":
+                if self._agent_paused():
+                    raise PermissionError(
+                        f"the agent's own approvals are paused, and only an operator can approve {approval_id}"
+                    )
+                if await self._operator_rejected(approval):
+                    raise PermissionError(
+                        f"an operator rejected this action in session {approval.session_id}; "
+                        f"only an operator can approve {approval_id}"
+                    )
             if status == "approved":
                 await self._refuse_what_is_no_longer_whole(approval)
             # Later than the record it changes, as a give-back is: the catch-up keeps SQLite's rejection over a
@@ -1036,7 +1089,18 @@ class ApprovalStore:
             else:
                 approval.approved_expires_at = None
                 self._sensitive_texts.pop(approval_id, None)
-            await self._persist(approval)
+            if decided_via == "agent":
+                await self._persist(approval)
+            elif status == "rejected":
+                # Before the record's write, with nothing awaited before the claims are flagged: a failed write leaves
+                # the agent paused, and its held actions stopped.
+                self._suspend_the_agents_claims()
+                await self._pause_for(approval.id)
+                await self._persist(approval)
+            else:
+                # After the record's write: a failed write leaves the agent paused.
+                await self._persist(approval)
+                await self._unpause_for(approval.id)
         return Decision(approval)
 
     def _refuse_self_approval(self, approval: ApprovalRecord, decided_by: str | None) -> None:
@@ -1159,7 +1223,98 @@ class ApprovalStore:
             a_keyed = self._stored_action(a_keyed, field_read="secret")
         return a_keyed.model_dump(exclude=UNBOUND_FIELDS) == b_keyed.model_dump(exclude=UNBOUND_FIELDS)
 
+    def _agent_paused(self) -> bool:
+        """Whether an operator's rejection pauses the approvals the agent gives itself, as held in memory."""
+        return self._pause_unreadable or bool(self._pause.paused_by)
+
+    def _refuse_a_suspended_approval(self, approval: ApprovalRecord) -> None:
+        """Refuse to spend an approval the agent gave itself while the agent pause stands."""
+        if approval.decided_via == "agent" and self._agent_paused():
+            raise ApprovalRefusal(
+                f"approval {approval.id} was approved by the agent, and an operator's rejection pauses the agent's own "
+                "approvals: it waits for an operator",
+                code=APPROVAL_SUSPENDED,
+            )
+
+    def _suspend_the_agents_claims(self) -> None:
+        """Flag the agent's self-approved holds that have not reached their effect."""
+        for claim in self._claims.values():
+            if claim.self_approved and not claim.effect:
+                claim.suspended = True
+
+    async def _pause_for(self, approval_id: str) -> None:
+        """Add an operator's rejection to the agent pause: in memory, then in its file."""
+        if approval_id not in self._pause.paused_by:
+            self._pause = self._pause.model_copy(update={"paused_by": (*self._pause.paused_by, approval_id)})
+        if not self._pause_unreadable:
+            await self._write_the_pause(self._pause)
+
+    async def _write_the_pause_holding(self, approval_id: str) -> None:
+        """Write the pause file when the pause holds ``approval_id``; a failed write is logged."""
+        if approval_id not in self._pause.paused_by or self._pause_unreadable:
+            return
+        try:
+            await self._write_the_pause(self._pause)
+        except OSError:
+            logger.exception("approval store: the agent pause file was not written for %s", approval_id)
+
+    async def _unpause_for(self, approval_id: str) -> None:
+        """Take an approval out of the agent pause: from its file, then from memory."""
+        if approval_id not in self._pause.paused_by:
+            return
+        kept = tuple(paused for paused in self._pause.paused_by if paused != approval_id)
+        pause = self._pause.model_copy(update={"paused_by": kept})
+        if self._pause_unreadable:
+            self._pause = pause
+            return
+        await self._write_the_pause(pause)
+
+    async def _write_the_pause(self, pause: AgentPause) -> None:
+        """Write the pause to its file, then hold it in memory."""
+        _, cancelled = await _run_through(asyncio.to_thread(self.file_store.write_agent_pause, pause))
+        self._pause, self._pause_unreadable = pause, False
+        if not pause.paused_by:
+            for claim in self._claims.values():
+                claim.suspended = False
+        if cancelled:
+            raise asyncio.CancelledError
+
+    async def lift_agent_pause(self, comment: str | None = None) -> list[str] | None:
+        """End the agent pause and audit it. Return the ids it held or None."""
+        lifted, cancelled = await _run_through(self._lift_agent_pause(comment))
+        if cancelled:
+            raise asyncio.CancelledError
+        return lifted
+
+    async def _lift_agent_pause(self, comment: str | None) -> list[str] | None:
+        async with self._lock:
+            await asyncio.to_thread(self.file_store.agent_pause_path)
+            if not self._agent_paused():
+                return None
+            lifted = list(self._pause.paused_by)
+            lifted_by = verified_operator()
+            if self.audit is not None:
+                await self.audit.append(
+                    event_type="agent_pause_lifted",
+                    status="ok",
+                    action="lift_agent_pause",
+                    details={"approval_ids": lifted, "comment": comment, "lifted_by": lifted_by},
+                )
+            await self._write_the_pause(AgentPause(version=1, paused_by=(), lifted_at=utc_now(), lifted_by=lifted_by))
+            return lifted
+
+    def agent_pause(self) -> dict[str, Any]:
+        """The agent pause as an admin reads it: whether it stands, the rejections it holds, and the last lift."""
+        return {
+            "paused": self._agent_paused(),
+            **self._pause.model_dump(include={"paused_by", "lifted_at", "lifted_by"}),
+        }
+
     async def _operator_rejected(self, approval: ApprovalRecord) -> bool:
+        """Whether, in controller scope, the same requester's rejection of the same request refuses the agent's own
+        approval of ``approval``; the agent pause is decide's to check."""
+        if approval.session_id != CONTROLLER_SCOPE:
+            return False
         # Whatever the rejected record's origin or field_read storage format (plain vs digested): a rejection only
         # ever restricts, so a rejection stored as unread/secret still stops an autonomous approval after a plain read
         # (and vice versa) within the same process.
@@ -1177,9 +1332,8 @@ class ApprovalStore:
                 )
             )
             for other in await self.list(status="rejected", session_id=approval.session_id)
-            # Controller scope is shared by every operator: only the same
-            # requester's rejection counts, not another operator's.
-            if approval.session_id != CONTROLLER_SCOPE or other.owner == approval.owner
+            # Only the same requester's rejection counts, not another operator's.
+            if other.owner == approval.owner
         )
 
     async def _find_matching_pending(

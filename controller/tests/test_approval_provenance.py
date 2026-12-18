@@ -421,7 +421,7 @@ class OriginIsolationTests(ApprovalBindingBase):
         approved = await self.call("browser.approve_approval", approval_id=ask.structuredContent["approval_id"])
 
         self.assertTrue(approved.isError)
-        self.assertIn("an operator rejected this action", approved.content[0].text)
+        self.assertIn("the agent's own approvals are paused", approved.content[0].text)
 
     async def test_an_operators_rejection_still_blocks_the_same_tool_call(self) -> None:
         self.manager.settings.autonomous_approvals = True
@@ -432,7 +432,7 @@ class OriginIsolationTests(ApprovalBindingBase):
         approved = await self.call("browser.approve_approval", approval_id=again.structuredContent["approval_id"])
 
         self.assertTrue(approved.isError)
-        self.assertIn("an operator rejected this action", approved.content[0].text)
+        self.assertIn("the agent's own approvals are paused", approved.content[0].text)
 
     async def test_a_tool_call_approval_is_not_spendable_as_a_browser_action(self) -> None:
         approval_id = await self.approved_eval_js()
@@ -493,7 +493,7 @@ class LegacyRecordTests(ApprovalBindingBase):
 
         self.assertEqual((await self.manager.approvals.get(rejected)).origin, "action")
         self.assertTrue(approved.isError)
-        self.assertIn("an operator rejected this action", approved.content[0].text)
+        self.assertIn("the agent's own approvals are paused", approved.content[0].text)
         self.assertEqual(self.page.evaluated, [])
 
     async def test_both_backends_load_a_record_without_origin_as_an_action(self) -> None:

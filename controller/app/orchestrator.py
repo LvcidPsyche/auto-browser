@@ -10,7 +10,13 @@ import httpx
 from playwright.async_api import Error as PlaywrightError
 
 from .approval_display import HIDDEN_REASON
-from .approvals import SENSITIVE_TEXT_PREFIX, ApprovalRequiredError, given_back_notes, held_for_execution
+from .approvals import (
+    APPROVAL_SUSPENDED,
+    SENSITIVE_TEXT_PREFIX,
+    ApprovalRequiredError,
+    given_back_notes,
+    held_for_execution,
+)
 from .browser.click_target import TargetClassificationFailed
 from .browser_manager import BrowserManager
 from .models import (
@@ -230,6 +236,11 @@ class BrowserOrchestrator:
             if isinstance(exc, TargetClassificationFailed):
                 error_code = exc.status_code
                 error_message = exc.message
+            # Include returned approvals in the step result.
+            execution = given_back_notes(exc) or None
+            if getattr(exc, "code", None) == APPROVAL_SUSPENDED:
+                error_message = error_text(exc)
+                execution = {"code": APPROVAL_SUSPENDED, **(execution or {})}
             result = AgentStepResult(
                 provider=provider_name,
                 model=model_name,
@@ -238,9 +249,7 @@ class BrowserOrchestrator:
                 status="error",
                 observation=observation,
                 decision={},
-                # A refusal before the effect gave the step's approvals back: say so,
-                # or the caller asks again and queues a second approval for the action.
-                execution=given_back_notes(exc) or None,
+                execution=execution,
                 usage=None,
                 raw_text=None,
                 error=error_message,

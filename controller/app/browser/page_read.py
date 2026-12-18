@@ -16,6 +16,7 @@ from collections.abc import AsyncIterator, Awaitable
 from pathlib import Path
 from typing import Any, TypeVar
 
+from ..approval_execution import tool_call_effect_started
 from ..browser_scripts import cap_title
 
 T = TypeVar("T")
@@ -105,7 +106,9 @@ async def locked_read(manager: Any, session: Any) -> AsyncIterator[PageRead]:
     """A checked read for a path that does not hold the session lock already.
 
     Under the lock, the page guard and actions do not move the page while it is read. A
-    refused page is turned away before the wait, and the wait is bounded.
+    refused page is turned away before the wait, and the wait is bounded. Once the lock is
+    held, a governed tool call's approval is checked as its page call begins
+    (tool_call_effect_started).
     """
     manager._assert_page_allowed(session)
     try:
@@ -113,6 +116,7 @@ async def locked_read(manager: Any, session: Any) -> AsyncIterator[PageRead]:
     except TimeoutError:
         raise SessionBusyError(SESSION_BUSY_DETAIL) from None
     try:
+        tool_call_effect_started()
         read = start_read(manager, session)
         try:
             yield read

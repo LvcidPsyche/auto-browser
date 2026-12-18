@@ -26,7 +26,7 @@ from unittest.mock import AsyncMock, patch
 
 from app.approval_backends import DIGEST_KEY_FILE, FileApprovalStore
 from app.approval_display import approval_summary, approval_tool
-from app.approvals import ApprovalStore, ServerStateRefusal
+from app.approvals import CONTROLLER_SCOPE, ApprovalStore, ServerStateRefusal
 from app.models import ApprovalRecord, BrowserActionDecision
 from app.routes.extensions import _DASHBOARD_HTML
 from app.tool_gateway.gateway import McpToolGateway
@@ -254,7 +254,7 @@ class ToolCallDigestTests(ApprovalBindingBase):
 
         self.assertNotEqual(again, rejected)
         self.assertTrue(approved.isError)
-        self.assertIn("an operator rejected this action", approved.content[0].text)
+        self.assertIn("the agent's own approvals are paused", approved.content[0].text)
 
     async def test_an_operators_rejection_refuses_the_agents_approval_of_a_pending_one_stored_plain(self) -> None:
         # The other way round: the rejection is kept keyed, and the pending approval is the record still plain.
@@ -267,7 +267,7 @@ class ToolCallDigestTests(ApprovalBindingBase):
         approved = await self.call("browser.approve_approval", approval_id=again)
 
         self.assertTrue(approved.isError)
-        self.assertIn("an operator rejected this action", approved.content[0].text)
+        self.assertIn("the agent's own approvals are paused", approved.content[0].text)
 
     async def test_an_approval_kept_under_a_key_that_is_gone_tells_the_agent_to_ask_again(self) -> None:
         approval_id = await self._asked()
@@ -288,25 +288,35 @@ class ToolCallDigestTests(ApprovalBindingBase):
         self.assertNotEqual(again, approval_id)
 
     async def test_an_operators_rejection_kept_under_a_key_that_is_gone_no_longer_refuses_the_agent(self) -> None:
-        # What a lost key costs, as the docs and the start's warning say: the rejection matches no call any more.
+        # What a lost key costs, as the docs and the start's warning say: in controller scope the rejection matches
+        # no call once the agent pause is lifted. The pause stands whatever the key.
         self.manager.settings.autonomous_approvals = True
-        rejected = await self._asked()
-        await self.manager.reject(rejected, comment="no")
+        stand_in = _stand_in(_plain("{}"))
+
+        async def asked(store: ApprovalStore) -> str:
+            approval = await store.create_or_reuse_pending(
+                session_id=CONTROLLER_SCOPE, kind="account_change", reason="r", action=stand_in, origin="tool_call"
+            )
+            return approval.id
+
+        rejected = await asked(self.manager.approvals)
+        await self.manager.approvals.reject(rejected, comment="no")
         (Path(self.manager.settings.approval_root) / DIGEST_KEY_FILE).unlink()
         restarted = ApprovalStore(self.manager.settings.approval_root, audit=self.manager.audit)
         with self.assertLogs("app.approvals", level="WARNING") as logged:
             await restarted.startup()
-        self.manager.approvals = restarted
-        again = await self._asked()
+        again = await asked(restarted)
+        with self.assertRaisesRegex(PermissionError, "the agent's own approvals are paused"):
+            await restarted.approve(again, decided_via="agent")
+        await restarted.lift_agent_pause()
 
-        approved = await self.call("browser.approve_approval", approval_id=again)
+        approved = await restarted.approve(again, decided_via="agent")
 
         self.assertNotEqual(again, rejected)
-        self.assertFalse(approved.isError, approved.content[0].text)
-        self.assertEqual((await restarted.get(again)).status, "approved")
+        self.assertEqual(approved.status, "approved")
         # The start said so, though nothing pending or approved is kept under the lost key.
         [warning] = logged.output
-        self.assertIn("1 operator rejection(s) of tool calls", warning)
+        self.assertIn("1 operator rejection(s) of tool calls in controller scope", warning)
         self.assertIn("no longer stop an agent's own approval of the same call", warning)
 
     def test_the_dashboard_reads_a_stored_stand_in_as_its_tool(self) -> None:
@@ -351,9 +361,11 @@ class StoredDigestTests(unittest.IsolatedAsyncioTestCase):
         return text
 
     @staticmethod
-    async def _asked(store: ApprovalStore, plain: str, *, origin: str = "tool_call") -> ApprovalRecord:
+    async def _asked(
+        store: ApprovalStore, plain: str, *, origin: str = "tool_call", session_id: str = SESSION
+    ) -> ApprovalRecord:
         return await store.create_or_reuse_pending(
-            session_id=SESSION, kind="account_change", reason="r", action=_stand_in(plain), origin=origin
+            session_id=session_id, kind="account_change", reason="r", action=_stand_in(plain), origin=origin
         )
 
     @staticmethod
@@ -591,7 +603,7 @@ class StoredDigestTests(unittest.IsolatedAsyncioTestCase):
         pending = await self._asked(store, _plain("pending"))
         approved = await self._asked(store, _plain("approved"))
         await store.approve(approved.id)
-        rejected = await self._asked(store, _plain("rejected"))
+        rejected = await self._asked(store, _plain("rejected"), session_id=CONTROLLER_SCOPE)
         await store.reject(rejected.id, comment="no")
         old_key = (root / DIGEST_KEY_FILE).read_text(encoding="ascii")
         (root / DIGEST_KEY_FILE).unlink()
@@ -623,16 +635,17 @@ class StoredDigestTests(unittest.IsolatedAsyncioTestCase):
         with self.assertLogs("app.approvals", level="WARNING") as logged:
             await (await self._store(started=False)).startup()
         self.assertIn("1 pending or approved", "\n".join(logged.output))
-        # The one rejected to end that warning is an operator's rejection kept under the lost key too.
-        self.assertIn("2 operator rejection(s) of tool calls", "\n".join(logged.output))
+        # The warning counts controller-scope rejections.
+        self.assertIn("1 operator rejection(s) of tool calls in controller scope", "\n".join(logged.output))
 
     async def test_a_start_counts_the_operators_rejections_kept_under_a_key_that_is_gone(self) -> None:
-        # Nothing said so: such a rejection no longer stops an agent's own approval of the call it refused.
+        # Nothing said so: in controller scope such a rejection no longer stops an agent's own approval of the call it
+        # refused.
         store = await self._store()
         root, _ = self._paths("file")
-        by_an_operator = await self._asked(store, _plain("operator"))
+        by_an_operator = await self._asked(store, _plain("operator"), session_id=CONTROLLER_SCOPE)
         await store.reject(by_an_operator.id, comment="no")
-        by_the_agent = await self._asked(store, _plain("agent"))
+        by_the_agent = await self._asked(store, _plain("agent"), session_id=CONTROLLER_SCOPE)
         await store.reject(by_the_agent.id, decided_via="agent")
         (root / DIGEST_KEY_FILE).unlink()
 
@@ -647,7 +660,7 @@ class StoredDigestTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("AUTONOMOUS_APPROVALS", warning)
         self.assertNotIn("pending or approved", warning)
         # A rejection kept under the key this start holds is not one of them.
-        under_this_key = await self._asked(restarted, _plain("operator"))
+        under_this_key = await self._asked(restarted, _plain("operator"), session_id=CONTROLLER_SCOPE)
         await restarted.reject(under_this_key.id, comment="no")
         with self.assertLogs("app.approvals", level="WARNING") as logged:
             await (await self._store(started=False)).startup()

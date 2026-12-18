@@ -170,9 +170,7 @@ class MaintenanceService:
         """The approval retention pass, which logs its own failure and raises none."""
         if self.approval_store is None:
             return
-        # An operator's rejection in a session still open keeps refusing an agent's approval of that action there.
-        open_sessions = {getattr(session, "id", None) for session in self.session_provider()}
-        await self.approval_store.prune_decided(open_sessions=open_sessions - {None})
+        await self.approval_store.prune_decided()
 
     async def _run_loop(self) -> None:
         while not self._stop_event.is_set():

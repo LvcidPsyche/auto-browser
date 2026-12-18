@@ -25,6 +25,8 @@ from .utils import error_text_for_log, quoted_for_log
 
 # The attribute a refusal carries the notes of the approvals given back with it in.
 _GIVEN_BACK_NOTES = "approvals_given_back"
+# The code of a refusal of an approval the agent gave itself, while the agent pause stands.
+APPROVAL_SUSPENDED = "approval_suspended"
 
 _T = TypeVar("_T")
 
@@ -52,7 +54,9 @@ class ExecutionHold:
         "origin",
         "refusal",
         "rejection",
+        "self_approved",
         "stopped",
+        "suspended",
     )
 
     def __init__(self, approval_id: str, origin: ApprovalOrigin = "action") -> None:
@@ -61,6 +65,8 @@ class ExecutionHold:
         # An action approval covers one operation; a tool call's may run several
         # (harness.start_convergence runs a whole attempt loop under one).
         self.origin = origin
+        # Whether the agent approved it itself, as its record said at the claim (ApprovalStore.claim_execution).
+        self.self_approved = False
         # Whether a refusal before the effect gives the approval back (held_for_execution):
         # only then can an operator's reject still stop what holds it.
         self.may_give_back = False
@@ -75,6 +81,8 @@ class ExecutionHold:
         # Set when effect_started refused the action on that rejection: an approve that
         # withdraws it afterwards is told the action was already refused, not that it may start.
         self.stopped = False
+        # Set when the agent pause flags this self-approved hold.
+        self.suspended = False
         # Set when the caller was cancelled while the claim was written (claim_execution): the
         # block then ends as that cancellation, before anything ran.
         self.claim_cancelled = False
@@ -101,6 +109,8 @@ class ApprovalRefusal(PermissionError):
 
     It reached them as the pipeline's "Action blocked by policy", so an agent
     could not tell that its approval was spent, or rejected, from a policy block.
+    Raised too, with APPROVAL_SUSPENDED, by the claim of an approval the agent
+    gave itself while an operator's rejection pauses it (ApprovalStore._agent_paused).
     """
 
     def __init__(self, message: str, *, code: str) -> None:
@@ -121,8 +131,23 @@ def effect_started() -> None:
     too for a second operation under one action approval, which children of the
     holder could otherwise run on the same claim, and for an approval an
     operator rejected while its action waited: the rejection stops the action.
+    So too for an approval the agent gave itself, once an operator's rejection
+    paused the agent while this one waited.
     """
-    holds = tuple(_HELD_APPROVALS.get().values())
+    _start_effect(tuple(_HELD_APPROVALS.get().values()))
+
+
+def tool_call_effect_started() -> None:
+    """Check a governed tool call's holds at its effect.
+    A call flagged by the agent pause is refused with its approval spent.
+    """
+    _start_effect(
+        tuple(hold for hold in _HELD_APPROVALS.get().values() if hold.origin == "tool_call" and not hold.effect)
+    )
+
+
+def _start_effect(holds: tuple[ExecutionHold, ...]) -> None:
+    """effect_started's checks and mark, for ``holds``."""
     for hold in holds:
         if not hold.active:
             raise ApprovalRefusal(
@@ -133,6 +158,19 @@ def effect_started() -> None:
             raise ApprovalRefusal(
                 f"approval {hold.approval_id} was rejected by an operator before its action began",
                 code="approval_rejected",
+            )
+        if hold.suspended and hold.origin == "tool_call":
+            raise ApprovalRefusal(
+                f"approval {hold.approval_id} was approved by the agent, and an operator's rejection paused the "
+                "agent's own approvals before this call reached the page: the call is refused, and its approval "
+                "stays spent",
+                code=APPROVAL_SUSPENDED,
+            )
+        if hold.suspended:
+            raise ApprovalRefusal(
+                f"approval {hold.approval_id} was approved by the agent, and an operator's rejection paused the "
+                "agent's own approvals before this action began: it waits for an operator",
+                code=APPROVAL_SUSPENDED,
             )
         if hold.effect and hold.origin == "action":
             raise ApprovalRefusal(

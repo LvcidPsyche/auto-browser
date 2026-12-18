@@ -31,8 +31,9 @@ from tests.test_browser_manager_actions import FakeLocator
 from tests.test_witness_evidence_mode import _typing_manager
 
 SECRET = "SuperSecret-Pass-98765!"
-# What refuses the agent's own approval of an action an operator rejected (ApprovalStore.decide).
-REFUSED = "an operator rejected this action"
+# What refuses the agent's own approval of an action an operator rejected (ApprovalStore.decide), in its words for
+# controller scope and for the agent pause.
+REFUSED = "only an operator can approve"
 ALICE = OperatorIdentity(id="alice", source="token")
 BOB = OperatorIdentity(id="bob", source="token")
 # The id of a record as 1.17.0 stored it (_stored_by_1_17_0).
@@ -445,7 +446,7 @@ class ApprovalSecretStorageTests(unittest.IsolatedAsyncioTestCase):
             action=action,
             field_read="plain",
         )
-        with self.assertRaisesRegex(PermissionError, "rejected"):
+        with self.assertRaisesRegex(PermissionError, "the agent's own approvals are paused"):
             await self.store.approve(second.id, decided_via="agent")
 
 
@@ -453,6 +454,9 @@ class OperatorRejectionAfterRestartTests(unittest.IsolatedAsyncioTestCase):
     """An operator's rejection of a type whose text is kept as a digest still stops the agent's own approval of the
     same action (decided_via="agent", what AUTONOMOUS_APPROVALS uses) after a restart, though the key is per process.
     """
+
+    # Where each request is asked for: controller scope, which compares requests once the agent pause is lifted.
+    session_id = CONTROLLER_SCOPE
 
     async def asyncSetUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -476,7 +480,7 @@ class OperatorRejectionAfterRestartTests(unittest.IsolatedAsyncioTestCase):
         now = utc_now()
         record = {
             "id": LEGACY_ID,
-            "session_id": "sess-1",
+            "session_id": self.session_id,
             "kind": "write",
             "status": "rejected",
             "created_at": now,
@@ -505,22 +509,24 @@ class OperatorRejectionAfterRestartTests(unittest.IsolatedAsyncioTestCase):
             **(target or {"selector": "#pin"}),
         )
 
-    @staticmethod
     async def _ask(
+        self,
         store: ApprovalStore,
         action: BrowserActionDecision,
         *,
-        session_id: str = "sess-1",
+        session_id: str | None = None,
         kind: ApprovalKind = "write",
         field_read: ApprovalFieldRead = "secret",
     ) -> ApprovalRecord:
         return await store.create_or_reuse_pending(
-            session_id=session_id, kind=kind, reason="type", action=action, field_read=field_read
+            session_id=session_id or self.session_id, kind=kind, reason="type", action=action, field_read=field_read
         )
 
     async def _reject(self, store: ApprovalStore, action: BrowserActionDecision, **asked) -> None:
+        """An operator's rejection of ``action``, with the agent pause lifted: the rejection's own match is left."""
         approval = await self._ask(store, action, **asked)
         await store.reject(approval.id, comment="operator says no")
+        await store.lift_agent_pause()
 
     async def _agent_decides(self, store: ApprovalStore, action: BrowserActionDecision, **asked) -> str:
         """What the agent's own approval of ``action``, asked for anew, comes to: "approved", or its refusal."""
@@ -546,12 +552,13 @@ class OperatorRejectionAfterRestartTests(unittest.IsolatedAsyncioTestCase):
 
                         self.assertRegex(await self._agent_decides(store, action, field_read=field_read), REFUSED)
 
-    async def test_after_a_restart_a_rejection_in_another_session_does_not_stop_the_agent(self) -> None:
+    async def test_after_a_restart_a_rejection_in_one_session_stops_the_agent_in_another(self) -> None:
         store = await self._start("session")
-        await self._reject(store, self._type_action(), session_id="sess-1")
+        asked = await self._ask(store, self._type_action(), session_id="sess-1")
+        await store.reject(asked.id, comment="operator says no")  # the agent pause stands
         store = await self._start("session")
 
-        self.assertEqual(await self._agent_decides(store, self._type_action(), session_id="sess-2"), "approved")
+        self.assertRegex(await self._agent_decides(store, self._type_action(), session_id="sess-2"), REFUSED)
 
     async def test_after_a_restart_a_rejection_of_another_kind_does_not_stop_the_agent(self) -> None:
         store = await self._start("kind")
@@ -643,6 +650,7 @@ class OperatorRejectionAfterRestartTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(escalated.id, first.id)
         self.assertTrue((escalated.action.text or "").startswith(SENSITIVE_TEXT_PREFIX))
         await store.reject(escalated.id, comment="operator says no")
+        await store.lift_agent_pause()
         self.assertEqual(await self._agent_decides(store, self._type_action(text="other-text")), "approved")
 
         self._stored_by_1_17_0("migrated")
@@ -653,6 +661,7 @@ class OperatorRejectionAfterRestartTests(unittest.IsolatedAsyncioTestCase):
         store = await self._start("compared")
         asked = await self._ask(store, self._type_action())
         await store.reject(asked.id, comment="operator says no")
+        await store.lift_agent_pause()
         kept = set(store._own_text_digests)
         self.assertEqual(len(kept), 1)
 

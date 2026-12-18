@@ -7,7 +7,9 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import ValidationError
 
 from ..action_errors import BROWSER_UNREACHABLE_DETAIL, BrowserActionError, BrowserUnreachableError
+from ..admin_operators import ADMIN_OPERATOR_REQUIRED
 from ..agent_jobs import AgentJobQueueFull
+from ..approval_backends import AgentPausePathError
 from ..approvals import ServerStateRefusal
 from ..auth_state import AuthStateDecryptError
 from ..browser.services.auth_profiles import UncheckedAuthProfileError
@@ -33,6 +35,8 @@ logger = logging.getLogger(__name__)
 # What a route passes typed_route_errors as its ``refusal`` when the manager's refusal is a state conflict: an
 # approval that is not approved, a proxy persona another operator owns.
 CONFLICT = (409, "Conflict")
+# And when it is the admin check's (require_admin_operator), as the admin routes answer it (routes/_utils.require_admin).
+ADMIN_REFUSAL = (403, ADMIN_OPERATOR_REQUIRED)
 
 
 # The cap's own text names the job owner's live session ids (check_limit runs as the owner), and the trigger checks
@@ -101,6 +105,20 @@ def create_operations_router(
     async def list_approvals(status: str | None = None, session_id: str | None = None) -> list[dict[str, Any]]:
         with typed_route_errors(logger, "approvals listing failed"):
             return await manager.list_approvals(status=status, session_id=session_id)
+
+    # An admin reads and lifts the agent pause.
+    @router.get("/approvals/agent-pause")
+    async def get_agent_pause() -> dict[str, Any]:
+        with typed_route_errors(logger, "agent pause read failed", refusal=ADMIN_REFUSAL):
+            return await manager.agent_pause()
+
+    @router.post("/approvals/agent-pause/lift")
+    async def lift_agent_pause(payload: ApprovalDecisionRequest) -> dict[str, Any]:
+        with typed_route_errors(logger, "agent pause lift failed", refusal=ADMIN_REFUSAL):
+            try:
+                return await manager.lift_agent_pause(comment=payload.comment)
+            except AgentPausePathError as exc:
+                raise HTTPException(status_code=500, detail=error_text(exc)) from None
 
     @router.get("/approvals/{approval_id}")
     async def get_approval(approval_id: str) -> dict[str, Any]:

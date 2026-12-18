@@ -58,6 +58,8 @@ ADMIN_ROUTES: tuple[tuple[str, str, dict[str, Any] | None], ...] = (
     ("GET", "/mesh/peers", None),
     ("GET", "/proxy-personas", None),
     ("GET", f"/proxy-personas/{OPEN_PERSONA}", None),
+    ("GET", "/approvals/agent-pause", None),
+    ("POST", "/approvals/agent-pause/lift", {"comment": "go on"}),
     ("POST", "/proxy-personas", NEW_PERSONA),
     ("DELETE", f"/proxy-personas/{OPEN_PERSONA}", None),
 )

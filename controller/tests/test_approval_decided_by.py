@@ -219,8 +219,9 @@ class RefuseSelfApprovalTests(StoreBase):
         bobs, unowned = await self._ask(BOB), await self._ask(None)
 
         with acting_as(ALICE):
-            self.assertEqual((await self.store.reject(own_rejection)).status, "rejected")
+            # The operator's rejection pauses the agent's approvals.
             self.assertEqual((await self.store.approve(by_their_agent, decided_via="agent")).status, "approved")
+            self.assertEqual((await self.store.reject(own_rejection)).status, "rejected")
             self.assertEqual((await self.store.approve(unowned)).decided_by, "alice")
         with acting_as(BOB):
             self.assertEqual((await self.store.approve(bobs)).decided_by, "bob")
@@ -735,15 +736,16 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
         with acting_as(BOB):
             await self.manager.approve(approved)
         with acting_as(CAROL):
-            await self.manager.reject(rejected)
+            # The operator's rejection pauses the agent's approvals.
             await self.manager.approve(by_an_agent, decided_via="agent")
+            await self.manager.reject(rejected)
 
         self.assertEqual(
             await self._decision_receipts(),
             [
                 ("approve", "approved", "bob", "operator", "bob"),
-                ("reject", "rejected", "carol", "operator", "carol"),
                 ("approve", "approved", "carol", "agent", "carol"),
+                ("reject", "rejected", "carol", "operator", "carol"),
             ],
         )
 

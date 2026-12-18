@@ -303,6 +303,7 @@ class ControllerScopeApprovalTests(unittest.IsolatedAsyncioTestCase):
         bob_id = await self._request(BOB)
         with acting_as(BOB):
             await self.manager.reject(bob_id)
+        await self.manager.approvals.lift_agent_pause()  # the request match alone, not the agent pause
         alice_id = await self._request(ALICE)
 
         with acting_as(ALICE):
@@ -314,6 +315,7 @@ class ControllerScopeApprovalTests(unittest.IsolatedAsyncioTestCase):
         first = await self._request(ALICE)
         with acting_as(ALICE):
             await self.manager.reject(first)
+        await self.manager.approvals.lift_agent_pause()  # the request match alone, not the agent pause
         second = await self._request(ALICE)
 
         with acting_as(ALICE), self.assertRaises(PermissionError):

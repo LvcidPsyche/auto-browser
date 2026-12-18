@@ -24,7 +24,7 @@ from ..action_errors import (
 )
 from ..admin_operators import require_admin_operator
 from ..approval_display import shown_code_points
-from ..approvals import CONTROLLER_SCOPE, ApprovalRequiredError, given_back_notes, held_for_execution
+from ..approvals import CONTROLLER_SCOPE, ApprovalRefusal, ApprovalRequiredError, given_back_notes, held_for_execution
 from ..browser.element_ids import refuse_selector_hint
 from ..browser.page_read import MOVED_DETAIL, PAGE_READ_TIMEOUT_SECONDS, bounded, locked_read, start_read
 from ..browser.request_gate import block_summary
@@ -496,7 +496,9 @@ class McpToolGateway:
                 logger.exception("tool %s failed", payload.name)
                 return self._refusal_response("Tool execution failed", {"error": "Tool execution failed"}, exc)
             message = error_text(exc.args[0]) if exc.args else "Not permitted"
-            return self._refusal_response(message, {"error": message, "code": "not_permitted"}, exc)
+            # The approval guard's refusal keeps its own code (approval_suspended and the like), as the pipeline's does.
+            code = exc.code if isinstance(exc, ApprovalRefusal) else "not_permitted"
+            return self._refusal_response(message, {"error": message, "code": code}, exc)
         except PlaywrightError as exc:
             # The browser's answer about the caller's own page: a selector that
             # never appeared, an invalid selector, a script that threw. These

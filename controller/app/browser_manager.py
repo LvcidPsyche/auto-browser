@@ -552,6 +552,13 @@ class BrowserManager:
     async def approval_arguments(self, approval_id: str) -> dict[str, Any]:
         return await self.approval_service.arguments(approval_id)
 
+    async def lift_agent_pause(self, *, comment: str | None = None) -> dict[str, Any]:
+        """Lift the agent pause for the admin REST route."""
+        return await self.approval_service.lift_agent_pause(comment=comment)
+
+    async def agent_pause(self) -> dict[str, Any]:
+        return await self.approval_service.agent_pause()
+
     async def execute_approval(self, approval_id: str) -> dict[str, Any]:
         return await self.approval_service.execute(approval_id)
 
