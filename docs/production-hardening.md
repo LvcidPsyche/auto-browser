@@ -55,8 +55,9 @@ Ship Auto Browser as a safe **single-tenant private beta** first, then harden to
 - Some surfaces belong to no operator, so every credential can use them: the maintenance sweep and its status
   (`POST /maintenance/cleanup`, `GET /maintenance/status`), the readiness report (`GET /readiness`,
   `browser.readiness_check`), the proxy personas (the `/proxy-personas` routes and the `browser.list_proxy_personas`,
-  `browser.create_proxy_persona` and `browser.delete_proxy_persona` tools) and the mesh peer list
-  (`GET /mesh/peers`). `API_ADMIN_OPERATORS=alice,ops` leaves them to the operators it lists, each proven by a named
+  `browser.create_proxy_persona` and `browser.delete_proxy_persona` tools), the mesh peer list
+  (`GET /mesh/peers`) and the agent pause (`GET /approvals/agent-pause`, `POST /approvals/agent-pause/lift`).
+  `API_ADMIN_OPERATORS=alice,ops` leaves them to the operators it lists, each proven by a named
   credential. Anyone else is answered `403` with a fixed text over REST and a tool error (`code: not_permitted`) over
   MCP, and nothing is read or changed. Unset, every credential may use them. Once it is set, the shared
   `API_BEARER_TOKEN` is refused there, whatever its `X-Operator-Id` header says, because it proves no operator: a
@@ -72,6 +73,13 @@ Ship Auto Browser as a safe **single-tenant private beta** first, then harden to
   credentials only the operator who asked may use an approval in a session they own or in controller scope, so a
   listed operator's approvals there stay pending: list operators whose actions run in sessions created under the
   shared token, which every operator may use.
+- An operator's rejection pauses the agent's own approvals under `AUTONOMOUS_APPROVALS`, across the controller: the
+  agent's approve is refused, and an approval it gave itself is refused while the pause stands
+  (`approval_suspended`). The pause records an operator's rejection with `AUTONOMOUS_APPROVALS` off too.
+  `GET /approvals/agent-pause` answers whether the pause stands and the rejections that hold it;
+  `POST /approvals/agent-pause/lift` lifts it, and the lift is audited as `agent_pause_lifted`. An operator who
+  approves each of those rejected approvals ends the pause too. Both routes are admin surfaces (above);
+  `docs/mcp-clients.md` has the details.
 - `browser.cdp_attach` is refused under `BROWSER_SANDBOX=on`: the controller cannot verify the sandbox
   of a Chrome reached over CDP (over `POST /mcp/tools/call`, as every tool refusal, that is HTTP 200 with
   `isError`). `CDP_CONNECT_URL` is the operator's own way to use such a Chrome.
@@ -123,10 +131,10 @@ Ship Auto Browser as a safe **single-tenant private beta** first, then harden to
   frames of the page's own origin (an `iframe`, a `frame`, or a document that an `object` or an `embed` holds;
   three deep). An `embed` is entered where it is among the first 256 frames of its page; one that comes later
   is read as the element, which is no button. Looking through that many takes time: behind 255 frames, the read
-  at the press of an embed of the page's own took 0.35 seconds on an idle machine and ran past its half second on
-  a loaded one, and the press then went on unread (the read at the press, below). A selector is resolved by
-  Playwright, as the click resolves it (CSS through open shadow roots, `text=`, `role=`, `xpath=`, `>>` chains),
-  and its element is described where the page's script runs.
+  at the press of an embed of the page's own took 0.35 seconds on an idle machine and ran past its half second on a
+  loaded one; a read that runs past its time stops the action with `target_classification_failed` (the read at the
+  press, below). A selector is resolved by Playwright, as the click resolves it (CSS through open shadow roots,
+  `text=`, `role=`, `xpath=`, `>>` chains), and its element is described where Playwright evaluates it.
   - A button (`button`, an `input` of type `button`, `submit`, `image` or `reset`, `role=button`, or
     `role=menuitem`, which is a menu's command) asks for a kind's approval, as an honest label does, when one of
     its names starts, as whole words, with a phrase of that kind in `controller/app/browser/click_target.py`. An
@@ -233,12 +241,20 @@ Ship Auto Browser as a safe **single-tenant private beta** first, then harden to
     found only at the press (the click named a wrapper around it) keeps `read` in its record.
   - An approval asked for this way says so: its reason opens with the controller's sentence, which names the kind
     the target reads as and the label the agent gave the action, and the agent's own reason follows, named as the
-    agent's. Asked at the press (below), the sentence says "what this click would press", since the action names
-    something else. Nothing read from the page is in the controller's sentence; the agent's reason may repeat what
-    the page said. An agent can write the same sentence itself, and an action it labels with a kind of the table
+    agent's. The record also keeps the controller's sentence alone, as `controller_reason`, which an approval
+    answer carries only when there is one. Where the approval keeps the action's text hidden (one marked sensitive,
+    or a `type` whose field reads as secret or has not been read), the agent's reason is kept as `[REDACTED]`.
+    Asked at the press (below), the sentence says "what this click would press", since the action names something
+    else. Nothing read from the page is in the controller's sentence; the agent's reason may repeat what the page
+    said. An agent can write the same sentence itself, and an action it labels with a kind of the table
     asks for that kind's approval with its target unread (below), so an approval does not show who chose its
     kind: judge it by the action and the target it names. An approval already pending for the same action and
-    kind is reused as it stands, with the reason it was first asked with.
+    kind is reused, with the reason it holds. A later request for it changes that reason in two cases: it brings a
+    controller's sentence other than the one the approval holds, or its read of the `type`'s field changes whether
+    the approval keeps the action's text hidden. The new reason opens with the controller's sentence of the later
+    request, or else the one the approval held, if there is one; then comes `[REDACTED]` where the approval keeps
+    the action's text hidden, and otherwise the agent's reason from the later request, which is left out for a
+    governed request.
   - The press is read once more. The read above describes the element the action names, as the page stood before
     the approval decision; the press lands on what is under the pointer when the mouse goes down, and that can be
     another element: the button that fills a `div` the click named, or a row's `Delete` that the page shows only
@@ -329,8 +345,9 @@ Ship Auto Browser as a safe **single-tenant private beta** first, then harden to
     `fencedframe` (its document finds the root's host at the point, or a tag that is no frame's, where
     Playwright's own click presses); and a frame the page puts under the pointer once Playwright's hover has
     passed, within that much of a frame inside the element, can be pressed. The read at the press has half a
-    second to set up and half a second to run; when it fails or runs past either, the press goes on, and an
-    info-level log line says so.
+    second to set up and half a second to run; when it fails or runs past either, nothing is pressed: the action
+    ends with `target_classification_failed` (HTTP 409, retryable), and an info-level log line names the session,
+    the action, its label and the kind of failure.
   - Retried with the approval it asked for (the same session, the same action), an action runs as the kind
     approved, and its target is not read again before the decision: a page that had stopped answering turned the
     retry into a click that asked for nothing and left its approval unspent. At the press the button must read as
@@ -407,12 +424,14 @@ Ship Auto Browser as a safe **single-tenant private beta** first, then harden to
     on one line with the label is no longer than a name would be: "Send code to my phone" over "Rates may apply"
     asks (37 characters together), where a longer note runs. An agent run unattended stops at each of these until
     somebody approves.
-  - A target that is not there (no element at the point, an `element_id` the page no longer has) is not
-    classified, and neither is one that cannot be read: a page that does not answer within 2 seconds (for an
-    `element_id` or a point, 2 to set the read up and 2 more to run it), or a selector that matches nothing in
-    those 2 seconds. Either way the action goes on as labelled, to succeed or fail by itself, and its press is
-    read as above; when a read failed, one info-level log line names the session and the kind of failure. Inside
-    a governed run's approval, which an operator gave for that very action, neither read is made.
+  - A target that is not there (no element at the point, an `element_id` that is not on the page) is not
+    classified: the action goes on as labelled, to succeed or fail by itself, and its press is read as above. A
+    target that cannot be read stops the action: a page that does not answer within 2 seconds (for an
+    `element_id` or a point, 2 to set the read up and 2 more to run it), a selector that matches nothing in those
+    2 seconds, or a read that ends in an error. The action ends with `target_classification_failed` (HTTP 409,
+    retryable: observe the page again and retry), and one info-level log line names the session, the action, its
+    label and the kind of failure. Inside a governed run's approval, which an operator gave for that very action,
+    neither read is made.
   - A navigation off `ALLOWED_HOSTS` needs no rule of its own: with `PRE_REQUEST_BLOCKING` on (the default) it is
     refused whatever its label.
 - Request-rate limiting with 429 responses and reset headers
@@ -422,12 +441,13 @@ Ship Auto Browser as a safe **single-tenant private beta** first, then harden to
   - uploads
   - saved auth-state files
   - decided approvals, deleted `APPROVAL_RETENTION_DAYS` (30 by default; `0` keeps them) after their decision. Kept
-    whatever its age: an approval still pending, held by an action, or approved and not expired, and an operator's
-    rejection in controller scope or in a session still open, which goes on refusing an agent's approval of the
-    same action there, and a record whose decision time (or, for an approved one, expiry time) cannot be read.
-    The log names such a record once a start, when the retention comes to read that time: one it keeps for an
-    earlier reason (still pending, held by an action, or an operator's rejection that still stands) is kept
-    before its time is read, and is not named.
+    whatever its age: an approval still pending, held by an action, or approved and not expired; an operator's
+    rejection in controller scope, which goes on refusing an agent's approval of the same action there; an
+    operator's rejection that pauses the agent's own approvals (with `AUTONOMOUS_APPROVALS` off too), until the
+    pause is lifted; and a record whose decision time (or, for an approved one, expiry time) cannot be read. The
+    log names such a record once a start, when the retention comes to read that time: one it keeps for an earlier
+    reason (still pending, held by an action, or an operator's rejection that still stands) is kept before its
+    time is read, and is not named.
 - Containerized CI for controller tests + compose validation
 - A deployment/runbook document with exact credential handoff steps
 - `STEALTH_ENABLED=false`

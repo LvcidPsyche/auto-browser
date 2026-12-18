@@ -515,10 +515,11 @@ on the approval it returns, and a give-back whose audit fails leaves the approva
 the `approval_required` answer carries `approval_given_back` (the approval the call was given, the outer
 one when there are two) and `approvals_given_back` (every approval given back, innermost first), each
 with its `status` (`approved`, `rejected` or `expired`) and a message, and an agent loop step carries
-them in its `execution`. Retry an `approved` one with the same `approval_id` once the cause is gone,
-rather than asking again, and repeat the call without it for an `expired` one. A session that has closed
-never comes back: its note says the approval is still approved but nothing can run it ("... repeat the
-call in a live session without approval_id, which asks for a new approval").
+them in its `execution`, with `code: approval_suspended` where the agent pause refused the approval.
+Retry an `approved` one with the same `approval_id` once the cause is gone, rather than asking again,
+and repeat the call without it for an `expired` one. A session that has closed never comes back: its
+note says the approval is still approved but nothing can run it ("... repeat the call in a live session
+without approval_id, which asks for a new approval").
 
 An action approval covers one operation: a second one under the same claim, or one from a task still
 running after the claim was released, is refused before it changes anything. Its expiry is checked at
@@ -527,14 +528,14 @@ operation began does not navigate back (that made an approved `go_back` go back 
 an approval refusal that stops an upload before its transfer. After an approved `go_back` or `reload`, a
 policy block does not go back either: the page stays where the action left it, and a page
 `ALLOWED_HOSTS` refuses is sent to `about:blank`. The approval guard's own refusals reach the agent and
-the audit with their code (`approval_released`, `approval_rejected`, `approval_already_used`); the
-blocked action's audit entry carries it as `details.code`, as a policy block's carries
-`browser_action_blocked`. A witness receipt reports an approval status only for the approval its action
-ran under: `executed` once the action began, `approved` when it was refused before and given back,
-`rejected` when an operator's reject stopped it (which gets its own receipt), and none for an
-`approval_id` passed with an action that needed none. A governed `browser.execute_action` that spends
-its `governed_approval_id` names that approval in the receipt. The action's own status stays `blocked`
-or `failed`, and a policy block after the change names the block under `target.after_change`.
+the audit with their code (`approval_released`, `approval_rejected`, `approval_suspended`,
+`approval_already_used`); the blocked action's audit entry carries it as `details.code`, as a policy
+block's carries `browser_action_blocked`. A witness receipt reports an approval status only for the
+approval its action ran under: `executed` once the action began, `approved` when it was refused before
+and given back, `rejected` when an operator's reject stopped it (which gets its own receipt), and none
+for an `approval_id` passed with an action that needed none. A governed `browser.execute_action` that
+spends its `governed_approval_id` names that approval in the receipt. The action's own status stays
+`blocked` or `failed`, and a policy block after the change names the block under `target.after_change`.
 
 A governed upload's file is checked before anyone is asked to approve it, in `browser.execute_action`
 and the agent loop: a missing file is refused (`not_found` over MCP) and queues nothing.
@@ -559,31 +560,32 @@ primary, and each write lands whole before the store's lock is released, also wh
 cancelled. A start on SQLite first copies into it every file record it lacks or holds differently, so an
 approval spent while SQLite was unavailable stays spent, except a file record that would turn SQLite's
 spent or rejected one to another status. SQLite's spent record always stays: a later file record beside
-it is a give-back SQLite never took (cut off by a crash, a write whose put-back failed too, several
-workers), and losing it leaves the approval spent, so the agent asks again. Its rejected record stays
-over a file record not updated after it, and an approve made after the reject while SQLite was
-unavailable is copied: operator decisions and give-backs are stamped later than the record they change,
-by a microsecond when the clock has not moved past it. So the copy can only err toward spent or
-rejected. The record SQLite keeps is first written over the file's, so a later start whose SQLite fails
-cannot claim the approval again. If that write fails, it is logged with the approval's id and the start
-goes on with SQLite primary; if SQLite then cannot take the file store's other records either, the
-controller refuses to start rather than run on a file store that could claim a spent approval, and the
-error names those approvals and says to check that `APPROVAL_ROOT` and `STATE_DB_PATH` are writable. Any
-other failure of the copy, or of SQLite's own start, leaves the file store primary, and the log says
-which step failed. A write whose SQLite half fails puts the file record back before the failure is
-reported, so both stores hold what the caller was told; if putting it back fails too, that is logged,
-and a give-back reported as failed is still not revived at the next start, since SQLite's spent record
-stays. Within one process, writes under the lock land in order; records stored by 1.11.1, several
-workers sharing a store, and a restored backup can leave a file record that differs without being the
-latest word, and the rule then keeps the spend or the rejection. A stored record that no longer
-validates (a navigate approval an earlier version stored for a URL this one refuses) is left out of
-listings and answers as an unknown id, in either store; fetching or listing it logs a warning that names
-it and where it fails, not what it holds. An approval the retention has deleted
+it is a give-back SQLite never took (cut off by a crash, or a write whose put-back failed too), and
+losing it leaves the approval spent, so the agent asks again. Its rejected record stays over a file
+record not updated after it, and an approve made after the reject while SQLite was unavailable is
+copied: operator decisions and give-backs are stamped later than the record they change, by a
+microsecond when the clock has not moved past it. So the copy can only err toward spent or rejected. The
+record SQLite keeps is first written over the file's, so a later start whose SQLite fails cannot claim
+the approval again. If that write fails, it is logged with the approval's id and the start goes on with
+SQLite primary; if SQLite then cannot take the file store's other records either, the controller refuses
+to start rather than run on a file store that could claim a spent approval, and the error names those
+approvals and says to check that `APPROVAL_ROOT` and `STATE_DB_PATH` are writable. Any other failure of
+the copy, or of SQLite's own start, leaves the file store primary, and the log says which step failed. A
+write whose SQLite half fails puts the file record back before the failure is reported, so both stores
+hold what the caller was told; if putting it back fails too, that is logged, and a give-back reported as
+failed is still not revived at the next start, since SQLite's spent record stays. Writes under the lock
+land in order; records stored by 1.11.1 and a restored backup can leave a file record that differs
+without being the latest word, and the rule then keeps the spend or the rejection. A stored record that
+no longer validates (a navigate approval an earlier version stored for a URL this one refuses) is left
+out of listings and answers as an unknown id, in either store; fetching or listing it logs a warning
+that names it and where it fails, not what it holds. An approval the retention has deleted
 (`APPROVAL_RETENTION_DAYS` after its decision, 30 by default; see `docs/production-hardening.md`)
 answers as an unknown id too: a 404 from the approval routes, and for a call that presents its
-`approval_id` the error an id that never existed gets. Not covered: two controller processes sharing one
-approval store (file or SQLite) can both claim an approval, since the claim is atomic only within a
-process; several workers or replicas are not supported.
+`approval_id` the error an id that never existed gets. One controller process serves an approval store,
+file or SQLite: a start locks it for the life of the process (`.approval-store.lock` in `APPROVAL_ROOT`,
+and `<database file>.approval-store.lock` beside `STATE_DB_PATH`), and a second process on the same
+store waits up to 30 seconds for the lock, then refuses to start. Run uvicorn with one worker
+(`--workers 1`, as the image does).
 
 These refusal messages are the tool call's answer over MCP, `browser.execute_approval` included. REST
 routes answer an approval refusal with fixed text (403 "Not permitted" on `/sessions/{id}/actions/*`,
@@ -610,9 +612,7 @@ again); or it ended with an error that gives no approval back by itself, and the
 Which ending gives back is read when the approval is written back, so it does not depend on whether the
 approve landed just before the action ended or just after. Once the action has begun, or while a
 governed tool call that is not a browser action runs, a decision is refused with why (a 409 over REST,
-with that text), and so is an agent's own reject of a claimed approval. The claim lives in the
-controller process, so a decision sent to another worker or replica while an action holds the approval
-is refused with a 409 ("has already been spent"), where 1.11.1 accepted a reject. On a Windows
+with that text), and so is an agent's own reject of a claimed approval. On a Windows
 host with the default file store (`STATE_DB_PATH` unset), any read or write of a record made while
 another write replaces it can fail, since Windows briefly locks a file being replaced: a decision then
 answers 409 "Conflict" too; a claim, a check of the approval before the action runs, or a give-back
@@ -621,23 +621,28 @@ spent. The Docker image runs Linux, where this does not happen.
 
 #### What the operator is shown
 
-For an action approval the reason is the agent's own words, so read the action as well as the reason: a
-request for a real action can still be described misleadingly. The dashboard queue shows the action
-itself, uncut: one list of every field the approval binds, checked against the match that binds it. That
-is the element id that runs first (a selector beside it is marked as not used), a navigate's URL, an
-upload's file path, the key a press sends, the text a `type` types and whether it replaces the field,
-coordinates, an option's value, label or index, a scroll's distance, a wait's length, and any recipient,
-platform or username set, each string JSON-quoted, so a newline shows as `\n` and a tab or another
-control as its JSON escape (`\t`, `\u0001`). A field that does not act is marked "(not used by click)"
-when the action does not read it (a `url` on a click, a `file_path` or `text` on a press), or "(not
-used: selector runs)" when another field set beside it runs instead (coordinates beside a selector are
-marked so; an option's index runs before its value, and its value before its label). A `select_option`
-value that runs is marked "(matches an option's value or label)", since it picks the first option whose
-value or label it is, as Playwright matches it, and an empty value or label is shown (`value=""`). The
-approval webhook (`APPROVAL_WEBHOOK_URL`) and the SSE approval event carry its `origin` and an
-`action_summary` the server writes from the same fields, which cuts a string at 200 characters and says
-how many it leaves out: when it does, decide on the queue row. The approve dialog cuts the same way,
-names the target first and points to the row; a tool call's dialog shows the server's preview.
+For an action approval the reason is the agent's own words, after the controller's sentence where it
+wrote one (the record keeps that sentence alone as `controller_reason`), with `[REDACTED]` in place of
+the agent's words where the approval keeps the action's text hidden (below). A governed approval's
+reason carries none of the agent's words, and an upload asked for through
+`POST /sessions/{id}/actions/upload` reads "Upload actions require approval". Read the action as well as
+the reason: a request for a real action can still be described misleadingly. The dashboard queue shows
+the action itself, uncut: one list of every field the approval binds, checked against the match that
+binds it. That is the element id that runs first (a selector beside it is marked as not used), a
+navigate's URL, an upload's file path, the key a press sends, the text a `type` types and whether it
+replaces the field, coordinates, an option's value, label or index, a scroll's distance, a wait's
+length, and any recipient, platform or username set, each string JSON-quoted, so a newline shows as `\n`
+and a tab or another control as its JSON escape (`\t`, `\u0001`). A field that does not act is marked
+"(not used by click)" when the action does not read it (a `url` on a click, a `file_path` or `text` on a
+press), or "(not used: selector runs)" when another field set beside it runs instead (coordinates beside
+a selector are marked so; an option's index runs before its value, and its value before its label). A
+`select_option` value that runs is marked "(matches an option's value or label)", since it picks the
+first option whose value or label it is, as Playwright matches it, and an empty value or label is shown
+(`value=""`). The approval webhook (`APPROVAL_WEBHOOK_URL`) and the SSE approval event carry its
+`origin` and an `action_summary` the server writes from the same fields, which cuts a string at 200
+characters and says how many it leaves out: when it does, decide on the queue row. The approve dialog
+cuts the same way, names the target first and points to the row; a tool call's dialog shows the server's
+preview.
 
 For a tool call the reason previews the arguments (600 characters, credentials left out by tool and
 path, below; a cut preview ends before an escape it would split, and gives the length of the whole
@@ -658,11 +663,11 @@ expiry stays `approved`, and is refused when used); a rejected one keeps it for 
 file goes at the next approval request or start after that. An approve of one whose arguments are gone
 is refused before the record changes ("its arguments are no longer stored; the agent asks again"), and
 so is an approve of a sensitive `type` whose text the controller no longer holds, dropped by a reject, a
-restart, or 24 hours after it was asked, or held by another worker ("its text is no longer held; the
-agent asks again"). When the agent asks again with the same text while that approval is still pending in
-the same controller process (the 24-hour case), the text is held again and that approval can be
-approved. After a reject, a restart, or on another worker, asking again queues a new approval for the
-operator to decide, and the old one can no longer be approved.
+restart, or 24 hours after it was asked ("its text is no longer held; the agent asks again"). When the
+agent asks again with the same text while that approval is still pending in the same controller process
+(the 24-hour case), the text is held again and that approval can be approved. After a reject or a
+restart, asking again queues a new approval for the operator to decide, and the old one can no longer be
+approved.
 
 The digest a tool call's approval binds is kept keyed. The record's `action.text` reads
 `<tool> hmac-sha256:<key id>:<digest>`: an HMAC, under a key only the controller holds, over the tool's
@@ -693,34 +698,35 @@ start; a running controller goes on with the key it read) cannot be matched to a
 refused before the record changes ("its arguments' digest is kept under another key than this controller
 holds ..."), a call that presents one approved earlier is refused with the same reason and told to
 repeat the call without `approval_id`, which asks for a new approval, and each start logs how many such
-approvals are pending or approved; rejecting them ends that warning. An operator's rejection kept under
-that key no longer stops an agent's own approval of the same call under `AUTONOMOUS_APPROVALS`, and each
-start logs, in a warning of its own, how many such rejections are stored (one made to end the first
-warning is one of them): reject the call again when it is asked for, turn `AUTONOMOUS_APPROVALS` off, or
-restore the key file. That warning repeats while the rejections are stored. The retention removes each
-one once it is older than `APPROVAL_RETENTION_DAYS`, in controller scope and in an open session too,
-where it keeps an operator's rejection that still matches its call: one kept under a key that is gone
-refuses nothing. Only a process that holds the file's key does so (a start that could not use the file
-is described below). A start counts them before its own retention pass, so the start that removes the
-last of them logs the warning once more. With `APPROVAL_RETENTION_DAYS=0` nothing removes them, and the
-warning repeats until the key file is restored. A key file restored after the retention has removed a
-rejection does not bring it back: reject the call again when it is asked for. When the file cannot be
-used at a start (it holds no key, cannot be read, or cannot be written
-where there is none), the start logs it and keys with a key of its own: the tool call approvals asked for
-in that process work until it ends, and are refused the same way after a restart. To that process every tool call
-approval stored under a key before reads as kept under another key, the file's own among them, so its
-retention removes no operator's rejection on that ground: one in controller scope or in an open session
-stays whatever its age, and the next start that can use the file matches it again. A record that still
-holds the plain SHA-256 is not rewritten by such a start, which logs how many it left, nor by a decision,
-a claim or a give-back of it in that process: under that process's key it would match no call at any
-later start. It matches its call in that process as before, and the next start that can use the file
-rewrites it under the file's key with what was decided of it there: an operator's rejection made there
-still stops the agent's own approval of the call, and an approval made there can still be run until it
-expires. A file that holds no key
-is left as it is, and has to be removed before a start writes a new one. A start that dies between creating the
-file and writing the key leaves one, empty or cut short of its 64 hex characters: no approval was ever
-kept under it, so it is safe to remove. One that held a key and was changed since (edited, or saved in
-another encoding) is better restored, since approvals are kept under the key it held.
+approvals are pending or approved; rejecting them ends that warning. An operator's rejection in
+controller scope kept under that key stops an agent's own approval of the same call under
+`AUTONOMOUS_APPROVALS` only while the agent pause holds it, and each start logs, in a warning of its
+own, how many such rejections are stored (one made to end the first warning is one of them): reject the
+call again when it is asked for, turn `AUTONOMOUS_APPROVALS` off, or restore the key file. That warning
+repeats while the rejections are stored. The retention removes each one once it is older than
+`APPROVAL_RETENTION_DAYS` and the agent pause does not hold it: in controller scope it keeps an
+operator's rejection that matches its call, and one kept under a key that is gone matches no call. Only
+a process that holds the file's key removes them (a start that could not use the file is described
+below). A start counts them before its own retention pass, so the start that removes the last of them
+logs the warning once more. With `APPROVAL_RETENTION_DAYS=0` nothing removes them, and the warning
+repeats until the key file is restored. A key file restored after the retention has removed a rejection
+does not bring it back: reject the call again when it is asked for. When the file cannot be used at a
+start (it holds no key, cannot be read, or cannot be written where there is none), the start logs it and
+keys with a key of its own: the tool call approvals asked for in that process work until it ends, and
+are refused the same way after a restart. To that process every tool call approval stored under a key
+before reads as kept under another key, the file's own among them, so its retention removes no
+operator's rejection on that ground: one in controller scope stays whatever its age, and the next start
+that can use the file matches it again. A record that still holds the plain SHA-256 is not rewritten by
+such a start, which logs how many it left, nor by a decision, a claim or a give-back of it in that
+process: under that process's key it would match no call at any later start. It matches its call in that
+process as before, and the next start that can use the file rewrites it under the file's key with what
+was decided of it there: an operator's rejection made there in controller scope stops the agent's own
+approval of the call, and an approval made there can be run until it expires. A file that holds no key
+is left as it is, and has to be removed before a start writes a new one. A start that dies between
+creating the file and writing the key leaves one, empty or cut short of its 64 hex characters: no
+approval was ever kept under it, so it is safe to remove. One that held a key and was changed since
+(edited, or saved in another encoding) is better restored, since approvals are kept under the key it
+held.
 
 In the dashboard (the queue, the confirm dialog, the arguments viewer and the run replay), in the
 `action_summary`, and in the webhook's and the SSE event's `reason`, a character that would hide or
@@ -797,10 +803,29 @@ within a second (a field not on the
 page yet), and for any pending `type` approval stored before 1.18.0, until the same action is asked
 for again and its read says plain or secret.
 `GET /approvals` answers that text for it; the approval keeps the text the action must be retried
-with. An operator's rejection
-stops the agent from approving the same request itself (`AUTONOMOUS_APPROVALS=true`) only within its
-session, or in controller scope for the same operator; with `AUTONOMOUS_APPROVALS=true` the agent
-approves its own calls, and can repeat a rejected one in a new session.
+with, and keeps the agent's reason for it as `[REDACTED]`.
+
+#### The agent pause
+
+With `AUTONOMOUS_APPROVALS=true` the agent approves its own calls. An operator's rejection, in a session
+or in controller scope, pauses the agent's own approvals across the controller: the agent's approve is
+refused ("the agent's own approvals are paused, and only an operator can approve ..."), an agent loop
+step returns `approval_required`, and an approval the agent gave itself is refused when it is used
+(`approval_suspended`) and waits for an operator to approve it. A governed tool call that the pause
+refuses after its approval was claimed has spent that approval: repeat the call without `approval_id`,
+which asks for a new approval. The pause records an operator's rejection with `AUTONOMOUS_APPROVALS` off
+too: read the pause, and lift it if need be, when turning `AUTONOMOUS_APPROVALS` on.
+
+The pause lasts until it is lifted, or until an operator approves each rejected approval it holds.
+`GET /approvals/agent-pause` answers whether it stands (`paused`), the ids of the rejections that hold
+it (`paused_by`) and the last lift (`lifted_at`, `lifted_by`). `POST /approvals/agent-pause/lift`, with
+a JSON body (`{}`, or one with a `comment`), lifts it and answers the ids it held (`lifted`) with a
+`message`; the lift is audited as `agent_pause_lifted`, with those ids, the comment and the operator.
+Both routes are admin surfaces: with `API_ADMIN_OPERATORS` set, only a listed operator's named token may
+use them (see `docs/production-hardening.md`). The pause is kept in `.agent-pause.state` in
+`APPROVAL_ROOT`; a start that cannot read that file logs an error and keeps the agent paused until a
+lift. In controller scope, an operator's rejection of a request also refuses the agent's own approval
+when its requester asks for that request again, after a lift too.
 
 #### Controller-scope approvals and the audit log
 
@@ -844,7 +869,8 @@ REST with `"workflow_profile": "governed"`), or turn on `FORCE_GOVERNED_APPROVAL
 A governed job's run cannot continue past an action that needs an operator's approval: the run stops
 there, and its session closes with the run, so that approval, once approved, can no longer be executed:
 it stays `approved`. Triggering the job again asks for a new approval in a new session. With
-`AUTONOMOUS_APPROVALS=true` the agent approves such an action itself and the run carries on. Run work
+`AUTONOMOUS_APPROVALS=true` the agent approves such an action itself and the run carries on, unless an
+operator's rejection has paused the agent's own approvals ("The agent pause", above). Run work
 that needs an operator's approval in an interactive session, or keep the job `fast` under a reviewed
 script.
 
