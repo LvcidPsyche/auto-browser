@@ -1796,6 +1796,8 @@ class BrowserActionService:
     def human_like_input(self) -> bool:
         """Whether pointer and keyboard actions use randomized human-like pacing."""
         settings = getattr(self.manager, "settings", None)
+        if getattr(settings, "agent_identity", None):
+            return False
         return bool(getattr(settings, "human_like_input", True))
 
     async def move_mouse_human_like(self, session: "BrowserSession", x: float, y: float) -> None:
