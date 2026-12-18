@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ...admin_operators import require_admin_operator
 from ...approval_display import approval_provenance, shown_approval
 from ...approvals import CONTROLLER_SCOPE, held_for_execution
 from ...auth_policy import has_named_credentials
@@ -134,6 +135,13 @@ class BrowserApprovalService:
                     "the rejection waiting on it is withdrawn and the approval goes back to approved; the agent "
                     "may retry with this approval_id"
                 )
+            elif decision.on_claim == "withdrawn_paused":
+                message = (
+                    f"approval {approval.id} is claimed by an action that has not begun: the rejection waiting on it "
+                    "is withdrawn, but the agent approved it itself and another rejection by an operator pauses the "
+                    "agent's own approvals, so the action is refused before it begins and the approval comes back "
+                    "approved, for an operator to approve"
+                )
             else:
                 message = (
                     f"approval {approval.id} is claimed by an action that has not begun: the rejection waiting "
@@ -221,6 +229,19 @@ class BrowserApprovalService:
             approval, action="reject", comment=comment, decided_via=decided_via, decided_by=approval.decided_by
         )
         return shown_approval(approval)
+
+    async def lift_agent_pause(self, *, comment: str | None = None) -> dict[str, Any]:
+        """Lift the agent pause for an admin (ApprovalStore.lift_agent_pause): the ids it held, and a message."""
+        require_admin_operator(self.manager.settings)
+        lifted = await self.manager.approvals.lift_agent_pause(comment)
+        if lifted is None:
+            return {"lifted": [], "message": "the agent's own approvals were not paused: nothing was lifted"}
+        return {"lifted": lifted, "message": "the pause on the agent's own approvals is lifted"}
+
+    async def agent_pause(self) -> dict[str, Any]:
+        """The agent pause, for an admin (ApprovalStore.agent_pause)."""
+        require_admin_operator(self.manager.settings)
+        return self.manager.approvals.agent_pause()
 
     async def rejection_receipt(self, approval: ApprovalRecord) -> None:
         """The witness receipt of an operator's reject that a give-back applied (ApprovalStore.record_given_back).

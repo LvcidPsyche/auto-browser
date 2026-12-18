@@ -108,12 +108,16 @@ class RetentionBase(unittest.IsolatedAsyncioTestCase):
         decided_via: str = "operator",
         selector: str | None = None,
         expires: str | None = "lapsed",
+        paused: bool = False,
     ) -> str:
         """An approval decided `days` ago, in both stores: `approved` (its expiry lapsed, in the `future`, or
-        None for one stored with no expiry), `rejected`, or `executed`."""
+        None for one stored with no expiry), `rejected`, or `executed`. An operator's rejection is lifted from the
+        agent pause unless ``paused``."""
         approval_id = await self._pending(session_id=session_id, selector=selector)
         if status == "rejected":
             await self.store.reject(approval_id, decided_via=decided_via)  # type: ignore[arg-type]
+            if not paused:
+                await self._lifted()
         else:
             await self.store.approve(approval_id, decided_via=decided_via)  # type: ignore[arg-type]
             if status == "executed":
@@ -125,6 +129,12 @@ class RetentionBase(unittest.IsolatedAsyncioTestCase):
             record.approved_expires_at = {"lapsed": lapsed, "future": _ago(days=-1), None: None}[expires]
         await self.store._persist(record)
         return approval_id
+
+    async def _lifted(self) -> None:
+        """Lift the agent pause, so the retention's own rules keep what is left. The lift's audit event is not the
+        retention's, and these tests read the retention's alone."""
+        await self.store.lift_agent_pause()
+        self.audit.events = [event for event in self.audit.events if event["event_type"] != "agent_pause_lifted"]
 
     async def _ids(self) -> set[str]:
         return {record.id for record in await self.store.list()}
@@ -247,44 +257,58 @@ class RetentionTests(RetentionBase):
         self.assertEqual(await self._ids(), set())
 
     async def test_an_operators_rejection_is_kept_where_its_action_can_still_be_asked_for(self) -> None:
-        # It refuses an agent's approval of the same action (AUTONOMOUS_APPROVALS) in controller scope and in its
-        # session while that is open: deleted, the agent's next request for the action could approve itself.
+        # Retention keeps the matching controller-scope rejection.
         standing = await self._decided("rejected", days=31, session_id=CONTROLLER_SCOPE, selector="#delete")
-        open_session = await self._decided("rejected", days=31, session_id="open00000001")
-        closed_session = await self._decided("rejected", days=31, session_id="closed000001")
+        in_a_session = await self._decided("rejected", days=31, session_id="closed000001")
         by_the_agent = await self._decided("rejected", days=31, session_id=CONTROLLER_SCOPE, decided_via="agent")
 
-        removed = await self.store.prune_decided(open_sessions={"open00000001"})
+        removed = await self.store.prune_decided()
 
         self.assertEqual(removed, 2)
-        self.assertEqual(await self._ids(), {standing, open_session})
-        self.assertFalse({closed_session, by_the_agent} & self._in_sqlite())
+        self.assertEqual(await self._ids(), {standing})
+        self.assertFalse({in_a_session, by_the_agent} & self._in_sqlite())
         asked_again = await self._pending(session_id=CONTROLLER_SCOPE, selector="#delete")
         with self.assertRaisesRegex(PermissionError, "an operator rejected this action"):
             await self.store.approve(asked_again, decided_via="agent")
 
+    async def test_a_rejection_in_the_agent_pause_is_kept_past_the_retention_and_goes_once_lifted(self) -> None:
+        paused = await self._decided("rejected", days=31, paused=True)
+
+        self.assertEqual(await self.store.prune_decided(), 0)
+        self.assertEqual(await self._ids(), {paused})
+
+        await self.store.lift_agent_pause()
+        self.assertEqual(await self.store.prune_decided(), 1)
+        self.assertEqual(await self._ids(), set())
+
     async def _rejected_tool_call(self, arguments: str, *, session_id: str = CONTROLLER_SCOPE) -> str:
-        """An operator's rejection of a tool call's approval, kept under the key the store holds now."""
+        """An operator's rejection of a tool call's approval, kept under the key the store holds now, and lifted from
+        the agent pause."""
         approval = await self.store.create_or_reuse_pending(
             session_id=session_id, kind="account_change", reason="r", action=_tool_call(arguments), origin="tool_call"
         )
         await self.store.reject(approval.id)
+        await self._lifted()
         return approval.id
 
     async def test_an_operators_rejection_kept_under_a_key_that_is_gone_goes_once_past_the_retention(self) -> None:
-        # It matches no call any more, so it refuses nothing (_operator_rejected). Kept for good where its action
-        # could still be asked for, it was counted in a warning at every start that nothing an operator did ended.
+        # In controller scope it matches no call any more, so it refuses nothing (_operator_rejected). Kept for good
+        # where its action could still be asked for, it was counted in a warning at every start that nothing an
+        # operator did ended.
         standing = await self._rejected_tool_call("a")
-        open_session = await self._rejected_tool_call("b", session_id="open00000001")
+        in_a_session = await self._rejected_tool_call("b", session_id="open00000001")
         recent = await self._rejected_tool_call("c")
         (self.root / DIGEST_KEY_FILE).unlink()
         with self.assertLogs("app.approvals", level="WARNING") as logged:
             self.store = await self._store()
-        self.assertIn("3 operator rejection(s) of tool calls are kept under another key", "\n".join(logged.output))
-        for approval_id, days in ((standing, 31), (open_session, 31), (recent, 29)):
+        self.assertIn(
+            "2 operator rejection(s) of tool calls in controller scope are kept under another key",
+            "\n".join(logged.output),
+        )
+        for approval_id, days in ((standing, 31), (in_a_session, 31), (recent, 29)):
             await _age(self.store, approval_id, days=days)
 
-        removed = await self.store.prune_decided(open_sessions={"open00000001"})
+        removed = await self.store.prune_decided()
 
         self.assertEqual(removed, 2)
         self.assertEqual(await self._ids(), {recent})
@@ -293,7 +317,10 @@ class RetentionTests(RetentionBase):
         # Inside the retention it is still stored, and still said at a start.
         with self.assertLogs("app.approvals", level="WARNING") as logged:
             self.store = await self._store()
-        self.assertIn("1 operator rejection(s) of tool calls are kept under another key", "\n".join(logged.output))
+        self.assertIn(
+            "1 operator rejection(s) of tool calls in controller scope are kept under another key",
+            "\n".join(logged.output),
+        )
         await _age(self.store, recent, days=31)
         self.assertEqual(await self.store.prune_decided(), 1)
         with self.assertNoLogs("app.approvals", level="WARNING"):
@@ -320,26 +347,24 @@ class RetentionTests(RetentionBase):
 
     async def _a_start_that_cannot_use_the_key_file_keeps_what_its_key_refuses(self, fault: Exception) -> None:
         standing = await self._rejected_tool_call("a")
-        open_session = await self._rejected_tool_call("b", session_id="open00000001")
-        closed_session = await self._rejected_tool_call("c", session_id="closed000001")
-        for approval_id in (standing, open_session, closed_session):
+        in_a_session = await self._rejected_tool_call("c", session_id="closed000001")
+        for approval_id in (standing, in_a_session):
             await _age(self.store, approval_id, days=31)
         with patch.object(FileApprovalStore, "digest_key", side_effect=fault):
             with self.assertLogs("app.approvals", level="WARNING") as logged:
                 self.store = await self._store()
             self.assertIn("tool call approvals are keyed by this process alone", "\n".join(logged.output))
 
-            # At the start and at every sweep of that process. One whose session has closed goes, as it always did.
-            self.assertEqual(await self.store.prune_decided(open_sessions={"open00000001"}), 1)
-            self.assertEqual(await self.store.prune_decided(open_sessions={"open00000001"}), 0)
+            self.assertEqual(await self.store.prune_decided(), 1)
+            self.assertEqual(await self.store.prune_decided(), 0)
 
-        self.assertEqual(await self._ids(), {standing, open_session})
-        self.assertEqual(self._in_sqlite(), {standing, open_session})
-        self.assertEqual(self._on_disk(), {standing, open_session})
+        self.assertEqual(await self._ids(), {standing})
+        self.assertEqual(self._in_sqlite(), {standing})
+        self.assertEqual(self._on_disk(), {standing})
         # The next start can read the file: the rejection is under the key it holds, and refuses as before.
         with self.assertNoLogs("app.approvals", level="WARNING"):
             self.store = await self._store()
-        self.assertEqual(await self.store.prune_decided(open_sessions={"open00000001"}), 0)
+        self.assertEqual(await self.store.prune_decided(), 0)
         asked_again = await self.store.create_or_reuse_pending(
             session_id=CONTROLLER_SCOPE, kind="account_change", reason="r", action=_tool_call("a"), origin="tool_call"
         )
@@ -386,7 +411,10 @@ class RetentionTests(RetentionBase):
             self.assertEqual(await self.store.prune_decided(), 0)
         with self.assertLogs("app.approvals", level="WARNING") as logged:
             self.store = await self._store()
-        self.assertIn("1 operator rejection(s) of tool calls are kept under another key", "\n".join(logged.output))
+        self.assertIn(
+            "1 operator rejection(s) of tool calls in controller scope are kept under another key",
+            "\n".join(logged.output),
+        )
 
         self.assertEqual(await self.store.prune_decided(), 1)
 
@@ -449,7 +477,9 @@ class RetentionTests(RetentionBase):
                     self.store = await self._store(sqlite=sqlite)
                 good = "\n".join(logged.output)
                 self.assertIn("1 approval record(s) stored before 1.18.0 now keep their tool call digest", good)
-                self.assertNotIn("operator rejection(s) of tool calls are kept under another key", good)
+                self.assertNotIn(
+                    "operator rejection(s) of tool calls in controller scope are kept under another key", good
+                )
                 # Under the file's key now, in each store: what this start keeps for the same call.
                 under_the_files_key = self.store._stored_action(_tool_call("a")).text
                 self.assertNotEqual(under_the_files_key, plain)
@@ -492,6 +522,7 @@ class RetentionTests(RetentionBase):
                         self.store = await self._store(sqlite=sqlite)
                     decided = await self.store.reject(ids["again"], "still no")
                     await self.store.reject(ids["rejected"], "no")
+                    await self._lifted()
                     await self.store.approve(ids["run"], "yes")
                     self.store.release_execution(await self.store.claim_execution(ids["run"]), spent=True)
                     await self.store.approve(ids["given back"], "yes")
@@ -511,7 +542,9 @@ class RetentionTests(RetentionBase):
                     self.store = await self._store(sqlite=sqlite)
                 good = "\n".join(logged.output)
                 self.assertIn("4 approval record(s) stored before 1.18.0 now keep their tool call digest", good)
-                self.assertNotIn("operator rejection(s) of tool calls are kept under another key", good)
+                self.assertNotIn(
+                    "operator rejection(s) of tool calls in controller scope are kept under another key", good
+                )
                 for name, approval_id in ids.items():
                     under_the_files_key = self.store._stored_action(_tool_call(calls[name])).text
                     self.assertEqual(await self._stored_texts(approval_id), {under_the_files_key}, name)
@@ -565,6 +598,7 @@ class RetentionTests(RetentionBase):
 
                 under_the_files_key = good_starts[0]._stored_action(_tool_call("a")).text
                 self.store = alone
+                await self._lifted()
                 self.assertEqual(await self._stored_texts(rejected), {under_the_files_key})
                 self.assertEqual((await alone.get(rejected)).decision_comment, "still no")
                 self.store = await self._store(sqlite=sqlite)
@@ -895,17 +929,16 @@ class MaintenanceSweepTests(RetentionBase):
         settings = _settings(Path(self.tmp.name), CLEANUP_ON_STARTUP="false", CLEANUP_INTERVAL_SECONDS="0")
         return MaintenanceService(settings, session_provider=lambda: sessions, approval_store=self.store)
 
-    async def test_a_sweep_runs_the_pass_and_names_the_open_sessions_to_it(self) -> None:
+    async def test_a_sweep_runs_the_pass(self) -> None:
         old = await self._decided("executed", days=31)
-        open_session = await self._decided("rejected", days=31, session_id="open00000001")
-        closed_session = await self._decided("rejected", days=31, session_id="closed000001")
-        # A session object with no id (a test double) names no session.
-        service = self._service([SimpleNamespace(id="open00000001"), object()])
+        lifted = await self._decided("rejected", days=31)
+        paused = await self._decided("rejected", days=31, paused=True)
+        service = self._service([SimpleNamespace(id=SESSION)])
 
         await service.run_cleanup()
 
-        self.assertEqual(await self._ids(), {open_session})
-        self.assertFalse({old, closed_session} & self._on_disk())
+        self.assertEqual(await self._ids(), {paused})
+        self.assertFalse({old, lifted} & self._on_disk())
         self.assertEqual([event["details"]["count"] for event in self.audit.events], [2])
 
     async def test_a_sweep_whose_pass_fails_still_reports(self) -> None:

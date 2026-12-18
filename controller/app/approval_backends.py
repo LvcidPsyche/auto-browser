@@ -7,12 +7,13 @@ import logging
 import os
 import secrets
 import sqlite3
+import stat
 import time
 from contextlib import closing
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from .models import ApprovalRecord, ApprovalStatus
 from .sqlite_utils import connect_sqlite
@@ -29,6 +30,23 @@ _DIGEST_KEY_BYTES = 32
 # often it reads again.
 _KEY_BEING_WRITTEN_WAIT_SECONDS = 1.0
 _KEY_BEING_WRITTEN_POLL_SECONDS = 0.02
+# The agent pause (AgentPause), beside the records, also when SQLite holds them; named as DIGEST_KEY_FILE is.
+AGENT_PAUSE_FILE = ".agent-pause.state"
+
+
+class AgentPause(BaseModel):
+    """What AGENT_PAUSE_FILE holds: the operator rejections that pause the agent's own approvals, and the last lift."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    version: Literal[1]
+    paused_by: tuple[str, ...]
+    lifted_at: str | None
+    lifted_by: str | None
+
+
+class AgentPausePathError(OSError):
+    """The agent pause path needs a regular file."""
 
 
 class UnreadableRecord(KeyError):
@@ -143,6 +161,29 @@ class FileApprovalStore:
 
     async def upsert(self, approval: ApprovalRecord) -> None:
         await asyncio.to_thread(self._write_sync, approval)
+
+    def agent_pause_path(self) -> Path:
+        """Return the path for a regular or absent pause file."""
+        path = self.root / AGENT_PAUSE_FILE
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
+            return path
+        if not stat.S_ISREG(mode):
+            raise AgentPausePathError(f"Agent pause path {path} needs a regular file. Please repair it by hand.")
+        return path
+
+    def read_agent_pause(self) -> AgentPause | None:
+        """Read the agent pause from disk."""
+        try:
+            text = self.agent_pause_path().read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        return AgentPause.model_validate_json(text)
+
+    def write_agent_pause(self, pause: AgentPause) -> None:
+        """Write the agent pause atomically with private permissions."""
+        atomic_write_text(self.agent_pause_path(), pause.model_dump_json(indent=2), mode=PRIVATE_FILE_MODE)
 
     async def remove(self, approval_id: str) -> None:
         """Remove a record, if there is one: a write SQLite refused, of an approval SQLite does not hold."""
