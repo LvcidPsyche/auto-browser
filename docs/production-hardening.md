@@ -399,12 +399,11 @@ Ship Auto Browser as a safe **single-tenant private beta** first, then harden to
     article); a role written after a token that is no role (`role="custom menuitem"`: a browser takes the first
     token it knows for a role, the read the first token); a button inside a closed shadow root, of which the read
     sees only the component around it; a label given only by `aria-labelledby`, by an image with no alt text, or
-    by text that CSS or a canvas draws; look-alike characters (a Cyrillic "е" in "Delete"); and a page whose own
-    script falsifies the read of a selector's element, or where a script or a style in motion (an animation that
-    shows a button for a few milliseconds) changes what is under the pointer between the read at the press and the
-    press, which are one message to the browser apart, or turns or reshapes the frame of a placed click's element
-    as the pointer arrives (above). A page built for that can as well name its button
-    "Continue": the read answers text that steers the model, not a site that is itself hostile.
+    by text that CSS or a canvas draws; look-alike characters (a Cyrillic "е" in "Delete"); and a page where a
+    script or a style in motion (an animation that shows a button for a few milliseconds) changes what is under the
+    pointer between the read at the press and the press, which are one message to the browser apart, or turns or
+    reshapes the frame of a placed click's element as the pointer arrives (above). A page built for that can as well
+    name its button "Continue": the read answers text that steers the model, not a site that is itself hostile.
   - It asks more than it must where a harmless label starts with a phrase and no exception lists it: `Transfer
     files`, "Send feedback", "Pay monthly", "Buy again", "Post a job", a cart's "Remove item", "Deactivate dark
     mode", a `Post` tab that only opens a form, a counter ("1 Post"), a dash where a hyphen would have joined the
