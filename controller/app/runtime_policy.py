@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from shutil import which
 from typing import Iterable, Sequence
 from urllib.parse import urlparse
 
+from .approval_store_lock import lock_paths
 from .auth_policy import (
     BIND_SCOPE_EXPOSED,
     Credential,
@@ -17,6 +19,7 @@ from .auth_policy import (
 )
 from .config import Settings
 from .host_patterns import is_wildcard_pattern
+from .maintenance import CLEANUP_ROOTS
 from .providers.base import BaseProviderAdapter, auth_mode_shown, call_directory_refused
 from .url_safety import refuse_ambiguous_host
 from .utils import error_text
@@ -388,12 +391,67 @@ def _warn_listed_operators_no_credential_proves(settings: Settings, report: Runt
         )
 
 
+def _warn_several_workers(report: RuntimePolicyReport) -> None:
+    """uvicorn's command line starts WEB_CONCURRENCY workers when it is given no --workers, reading the variable with
+    int(): read the same way, where uvicorn reads it, the process's environment."""
+    try:
+        workers = int(os.environ.get("WEB_CONCURRENCY", ""))
+    except ValueError:
+        return
+    if workers > 1:
+        report.warnings.append(
+            f"WEB_CONCURRENCY={workers}: a uvicorn command line without --workers starts {workers} workers. One "
+            "controller process serves an approval store, so a second worker's start is refused: run one worker "
+            "(--workers 1, as the image's command passes)"
+        )
+
+
+def _refuse_an_approval_store_the_cleanup_sweep_reaches(settings: Settings, report: RuntimePolicyReport) -> None:
+    """Reject approval storage inside a cleanup root."""
+    store: dict[str, list[Path]] = {}
+    for resolve in (True, False):
+        for lock, setting in lock_paths(settings.approval_root, settings.state_db_path, resolve=resolve):
+            store.setdefault(setting, []).append(lock.parent)
+    for root_field, _hours in CLEANUP_ROOTS:
+        root = Path(getattr(settings, root_field)).resolve()
+        root_setting = Settings.model_fields[root_field].alias
+        for store_setting, directories in store.items():
+            inside = [directory for directory in directories if _inside(directory, root)]
+            if inside:
+                report.errors.append(
+                    f"{store_setting} puts the approval store in {inside[0]}, inside {root_setting} ({root}), "
+                    "which the cleanup sweep empties of files older than its retention: the approval store's records "
+                    "and lock file go outside the roots the sweep empties"
+                )
+
+
+def _inside(directory: Path, root: Path) -> bool:
+    """Whether ``directory`` is ``root`` or under it: by path, or by an ancestor that is the same directory as ``root``."""
+    if directory.is_relative_to(root):
+        return True
+    try:
+        root_status = os.stat(root)
+    except OSError:
+        return False
+    if not root_status.st_ino:
+        return False
+    for ancestor in (directory, *directory.parents):
+        try:
+            if os.path.samestat(os.stat(ancestor), root_status):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def validate_runtime_policy(settings: Settings) -> RuntimePolicyReport:
     report = RuntimePolicyReport()
 
     _validate_api_authentication(settings, report)
     _validate_cdp_connect_url(settings, report)
     _warn_listed_operators_no_credential_proves(settings, report)
+    _warn_several_workers(report)
+    _refuse_an_approval_store_the_cleanup_sweep_reaches(settings, report)
 
     if getattr(settings, "codex_allow_host_exec", False):
         report.warnings.append(

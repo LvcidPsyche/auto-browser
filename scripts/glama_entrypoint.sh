@@ -39,12 +39,13 @@ fi
 # the bridge (the exec below), so a container stop signals the bridge and never
 # uvicorn, which ends with the container. --lifespan on, as there too: a start
 # that fails (a malformed CONTROLLER_ALLOWED_HOSTS) ends uvicorn instead of
-# leaving it answering every request with a 500. Its output goes to stderr:
+# leaving it answering every request with a 500. --workers 1, as there too: one
+# controller process serves an approval store. Its output goes to stderr:
 # stdout is the bridge's, one MCP message a line, and uvicorn's access log
 # there put lines of its own among them.
 API_BIND_SCOPE=loopback \
 CONNECT_AT_STARTUP=false \
-    uvicorn app.main:app --host 127.0.0.1 --port 8000 --timeout-graceful-shutdown 5 --lifespan on >&2 &
+    uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1 --timeout-graceful-shutdown 5 --lifespan on >&2 &
 uvicorn=$!
 
 # Wait up to 60s for the server to become healthy; the bridge starts only once it

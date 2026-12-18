@@ -110,4 +110,5 @@ ENTRYPOINT ["/entrypoint.sh"]
 # --lifespan on: the app's middleware is built at its first call, the lifespan's startup, and under uvicorn's default
 # (auto) a failure there, such as a malformed CONTROLLER_ALLOWED_HOSTS, read as an app without a lifespan: uvicorn
 # served, the app's startup never ran, and every request got a 500. With it the start fails and uvicorn exits.
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "5", "--lifespan", "on"]
+# --workers 1 runs one uvicorn worker per approval store.
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--timeout-graceful-shutdown", "5", "--lifespan", "on"]

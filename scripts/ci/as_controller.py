@@ -67,7 +67,7 @@ def controller(adapter: str, environment: dict[str, str], **settings: object) ->
     module, name = adapter.split(".")
     adapter_class = getattr(importlib.import_module(f"app.providers.{module}"), name)
     os.chdir(Path(app.__file__).parents[1])  # where the image starts uvicorn
-    process_hardening.use_private_temp_directory()  # the start's first step
+    process_hardening.use_private_temp_directory()  # the lifespan's temp directory step
     os.environ.update(environment)
     timeout = stand_ins.CALL_TIMEOUT_SECONDS
     return adapter_class, Settings(_env_file=None, MODEL_REQUEST_TIMEOUT_SECONDS=timeout, **settings)

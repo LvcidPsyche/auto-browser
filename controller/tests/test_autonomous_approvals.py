@@ -32,7 +32,7 @@ from app.utils import UTC
 SESSION = "session-1"
 OTHER_SESSION = "session-2"
 PAYMENT = {"action": "click", "reason": "pay", "element_id": "op-pay", "risk_category": "payment"}
-# A request of its own kind, which asks for an approval without reading its target.
+# A separate request that requires destructive approval.
 DELETE = {"action": "click", "reason": "delete", "element_id": "op-delete", "risk_category": "destructive"}
 # Requests based on the payment.
 REWORDED = {
@@ -389,7 +389,7 @@ class OperatorRejectionPausesTheAgentTests(_GatewayTestCase):
         self.manager.click.assert_awaited_once()
         self.assertEqual((await self._record(own)).status, "executed")
 
-    async def test_a_reject_waiting_on_a_claim_pauses_the_agent_until_it_is_withdrawn(self) -> None:
+    async def test_withdrawal_clears_a_deferred_rejections_pause(self) -> None:
         # Each ending in a store of its own: what one leaves cannot stand in for what the other must do.
         for number, ending in enumerate(("withdrawn", "applied by the give-back")):
             with self.subTest(ending=ending):

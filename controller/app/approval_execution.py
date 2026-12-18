@@ -109,8 +109,7 @@ class ApprovalRefusal(PermissionError):
 
     It reached them as the pipeline's "Action blocked by policy", so an agent
     could not tell that its approval was spent, or rejected, from a policy block.
-    Raised too, with APPROVAL_SUSPENDED, by the claim of an approval the agent
-    gave itself while an operator's rejection pauses it (ApprovalStore._agent_paused).
+    The agent pause raises APPROVAL_SUSPENDED for self-approved holds.
     """
 
     def __init__(self, message: str, *, code: str) -> None:
