@@ -8,7 +8,11 @@ import threading
 import unittest
 from collections.abc import Callable
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
+from uuid import UUID
+
+import httpx
+from fastapi import FastAPI
 
 from app.agent_jobs import QUEUED_OPERATOR_CREDENTIAL_REMOVED, AgentJobQueue, AgentJobStore
 from app.approval_display import REDACTED_MARK
@@ -21,8 +25,10 @@ from app.models import (
     AgentStepResult,
     OperatorIdentity,
 )
+from app.routes.agent import create_agent_router
 from app.session_ownership import acting_as
 from app.utils import utc_now
+from tests.test_record_id_containment import _plant_other_spelling
 
 
 class FakeOrchestrator:
@@ -617,6 +623,29 @@ class AgentJobQueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cancelled["status"], "cancelled")
         self.assertEqual(cancelled["error"], "agent_job_cancelled")
         self.assertTrue(slow_orchestrator.cancelled.is_set())
+
+    async def test_a_cancel_by_another_spelling_of_the_job_id_is_404_and_the_run_goes_on(self) -> None:
+        slow = _SlowOrchestrator()
+        await self._restart_with(slow, None)
+        with patch("app.agent_jobs.uuid4", return_value=UUID(hex="abcdef0123456789abcdef0123456789")):
+            job = await self.queue.enqueue_run("session-6", AgentRunRequest(provider="openai", goal="finish the task"))
+        await asyncio.wait_for(slow.started.wait(), timeout=5)
+
+        job_id = job["id"]
+        _plant_other_spelling(self.queue.store.root / f"{job_id}.json", f"{job_id.upper()}.json")
+        api = FastAPI()
+        api.include_router(create_agent_router(manager=None, orchestrator=slow, job_queue=self.queue))
+        transport = httpx.ASGITransport(app=api)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(f"/agent/jobs/{job_id.upper()}/cancel")
+            self.assertEqual(response.status_code, 404, response.text)
+            self.assertEqual((await self.queue.get_job(job_id))["status"], "running")
+            self.assertFalse(slow.cancelled.is_set())
+
+            response = await client.post(f"/agent/jobs/{job_id}/cancel")
+            self.assertEqual(response.status_code, 202, response.text)
+            self.assertEqual(response.json()["status"], "cancelled")
+            self.assertTrue(slow.cancelled.is_set())
 
     async def _restart_with(self, orchestrator, audit, *, operator_configured=None) -> None:
         """Replace the queue with one that runs jobs on *orchestrator* and audits them to *audit*."""

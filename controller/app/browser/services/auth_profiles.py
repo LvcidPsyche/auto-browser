@@ -1041,6 +1041,10 @@ class BrowserAuthProfileService:
             os.makedirs(os.path.dirname(candidate_str), exist_ok=True)
         elif not os.path.exists(candidate_str):
             raise _no_file_in_auth_root(relative_path)
+        # A folder, or a file in AUTH_ROOT itself, is known by the name the root lists it under; another name for it
+        # answers as a missing file.
+        elif Path(candidate_str).relative_to(root_str).parts[0] not in os.listdir(root_str):
+            raise _no_file_in_auth_root(relative_path)
         return Path(candidate_str)
 
     @staticmethod

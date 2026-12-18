@@ -43,7 +43,7 @@ os.umask(_UMASK)
 # What stores that hold credentials, tokens or typed text ask atomic_write_text for.
 PRIVATE_FILE_MODE = 0o600
 
-_RECORD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+_RECORD_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,127}")
 
 # The most characters of a caller's own text one log line carries: a request's path or Host, or an error that quotes
 # what the caller sent. A server lets a request line run to megabytes, and each of these lines is written for a
@@ -383,6 +383,9 @@ def record_json(record: BaseModel, *, indent: int | None = None) -> str:
 
 def record_path(root: Path, record_id: str, suffix: str) -> Path:
     """The file a file-backed store keeps ``record_id`` in, for one plain name only.
+
+    An id is 1 to 128 characters: a lower-case ASCII letter or digit first, then
+    those, ".", "_" and "-".
 
     Record ids reach the stores from MCP tool arguments, which — unlike REST path
     segments — may contain "/" and "..". Joined into the store root unchecked, an

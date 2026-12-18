@@ -39,10 +39,12 @@ from app.session_share import (
     ShareRevocationStoreError,
     token_digest,
 )
+from app.session_store import FileSessionStore
 from app.tool_gateway import McpToolGateway
 from app.tool_inputs import ShareSessionInput
 from app.utils import PRIVATE_FILE_MODE, UTC
 from tests.test_browser_manager_create_session import FakePage
+from tests.test_record_id_containment import _plant_other_spelling, _session_record
 from tests.test_session_ownership import ALICE, BOB
 from tests.test_share_links import CLOSED_SESSION_ID, SECRET, SESSION_ID, _Audit, _Links, _manager
 
@@ -672,6 +674,24 @@ class RevokeRouteTests(_Links):
         self.assertEqual((response.status_code, response.json()), (404, {"detail": "Unknown session"}))
         self.assertEqual(self.audit.of(SHARE_REVOKED_EVENT), [])
         self.assertEqual(self.views(token), [200, 200, 200])
+
+    def test_a_revoke_by_another_spelling_of_the_session_id_is_404_and_ends_nothing(self) -> None:
+        store = FileSessionStore(self.root / "sessions")
+        asyncio.run(store.startup())
+        asyncio.run(store.upsert(_session_record(SESSION_ID)))
+        _plant_other_spelling(store.root / f"{SESSION_ID}.json", f"{SESSION_ID.upper()}.json")
+        token = self.mint()
+
+        with patch.object(self.manager, "get_session_record", store.get):
+            response = self.revoke(SESSION_ID.upper())
+            self.assertEqual(response.status_code, 404, response.text)
+            self.assertEqual(self.audit.of(SHARE_REVOKED_EVENT), [])
+            self.assertEqual(self.client.get(f"/share/{token}").status_code, 200)
+
+            with patch.object(self.manager, "get_session", AsyncMock(side_effect=KeyError)):
+                response = self.revoke()
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(self.client.get(f"/share/{token}").status_code, 403)
 
     def test_a_closed_sessions_links_are_revoked_too(self) -> None:
         # A link of a closed session still opens the frames that were taken for it.
