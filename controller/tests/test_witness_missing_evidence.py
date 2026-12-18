@@ -104,6 +104,17 @@ async def test_an_intact_chain_is_valid(manager, client) -> None:
     assert body["anchor"]["status"] == "ok"
 
 
+async def test_a_witness_read_by_another_spelling_of_the_scope_is_404(manager, client) -> None:
+    await _record(manager, 1)
+
+    response = client.get(f"/sessions/{SCOPE.upper()}/witness")
+    assert response.status_code == 404, response.text
+
+    response = client.get(f"/sessions/{SCOPE}/witness")
+    assert response.status_code == 200, response.text
+    assert response.json()["count"] == 1
+
+
 async def test_truncation_with_the_anchor_present_is_caught(manager, client) -> None:
     await _record(manager, 4)
     _truncate_to(manager.witness._path(SCOPE), 2)

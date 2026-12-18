@@ -116,14 +116,14 @@ class BrowserUploadService:
         Refused before the file is looked up, so its existence is not revealed.
         """
         candidate = self._resolve(file_path, session)
-        await self._require_directory_access(candidate, session)
+        await self._require_directory_access(candidate, session, file_path)
         if not os.path.exists(candidate):
             if not os.path.isabs(file_path):
                 # Resolution fell back to the session's own directory, but the
                 # name may also point into another session's directory under
                 # UPLOAD_ROOT: answer that the same way whether or not it exists.
                 shared = os.path.realpath(os.path.join(self.manager.settings.upload_root, file_path))
-                await self._require_directory_access(Path(shared), session)
+                await self._require_directory_access(Path(shared), session, file_path)
             raise FileNotFoundError(_missing_upload(file_path))
         return candidate
 
@@ -169,7 +169,9 @@ class BrowserUploadService:
 
         return Path(candidate_str)
 
-    async def _require_directory_access(self, candidate: Path, session: "BrowserSession" | None) -> None:
+    async def _require_directory_access(
+        self, candidate: Path, session: "BrowserSession" | None, file_path: str
+    ) -> None:
         if session is not None and candidate.is_relative_to(os.path.realpath(os.fspath(session.upload_dir))):
             return
         root = Path(os.path.realpath(os.fspath(self.manager.settings.upload_root)))
@@ -188,6 +190,9 @@ class BrowserUploadService:
                     "may not use. If it is not a session's folder, rename it."
                 )
             return
+        # A folder is known by the name the root lists it under; another name for it answers as a missing file.
+        if parts[0] not in (os.listdir(root) if root.is_dir() else ()):
+            raise FileNotFoundError(_missing_upload(file_path))
         if not may_use(await self.manager.session_owner(parts[0])):
             raise PermissionError("file_path must stay inside upload root")
 
