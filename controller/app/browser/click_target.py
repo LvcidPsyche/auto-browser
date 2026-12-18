@@ -365,7 +365,7 @@ SEND_OPEN_ENDS: tuple[str, ...] = (
 # A longer label is not a button's name but a sentence about one ("How to delete your account").
 MAX_LABEL_CHARS = 40
 # The read's bound, for the message that runs it and, apart, for the messages that set it up: past it the click
-# goes on unclassified.
+# or type is refused (TargetClassificationFailed).
 READ_TIMEOUT_MS = 2000
 # The lines of a label that are read, each by itself: a button's name, then what is written under it.
 MAX_LABEL_LINES = 3
@@ -659,7 +659,7 @@ SAME_ELEMENT_SCRIPT = (
 # the point itself, which costs nothing but the jitter, so it is short: the pointer is already there, waiting.
 SAME_ELEMENT_TIMEOUT_MS = 500
 # The bound of the read made just before a press, for its message and, apart, for the messages that set it
-# up. Short for the same reason: past it the press goes on.
+# up. Short for the same reason. Past it the press is refused (TargetClassificationFailed).
 PRESS_READ_TIMEOUT_MS = 500
 
 

@@ -273,8 +273,9 @@ def register(registry, gateway):
             name="browser.approve_approval",
             description=(
                 "Approve a pending approval item yourself. Refused unless the controller sets "
-                "AUTONOMOUS_APPROVALS=true; otherwise an operator approves it in the dashboard. "
-                "Your approvals are recorded as decided_via=agent."
+                "AUTONOMOUS_APPROVALS=true, and refused while an operator's rejection pauses the agent's own "
+                "approvals; when refused, an operator approves it in the dashboard. Your approvals are recorded as "
+                "decided_via=agent."
             ),
             input_model=ApprovalDecisionInput,
             handler=gateway._approve_approval,

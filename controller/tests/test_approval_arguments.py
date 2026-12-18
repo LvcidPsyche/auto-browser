@@ -399,7 +399,7 @@ class ApprovalArgumentsTests(SpendBase):
         unheld = await self.manager.approvals.create_or_reuse_pending(
             session_id=SESSION, kind="write", reason="sign in", action=typing
         )
-        self.manager.approvals._sensitive_texts.pop(unheld.id)  # as after a restart, or on another worker
+        self.manager.approvals._sensitive_texts.pop(unheld.id)  # as after a restart
 
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url="http://test") as client:
             answers = {

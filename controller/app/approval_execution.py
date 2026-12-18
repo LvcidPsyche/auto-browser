@@ -68,7 +68,8 @@ class ExecutionHold:
         # Whether the agent approved it itself, as its record said at the claim (ApprovalStore.claim_execution).
         self.self_approved = False
         # Whether a refusal before the effect gives the approval back (held_for_execution):
-        # only then can an operator's reject still stop what holds it.
+        # only then can an operator's reject stop what holds it. The agent pause stops an
+        # unstarted self-approved hold either way (suspended).
         self.may_give_back = False
         self.active = True
         # Set just before the action could first change anything, and never cleared.
@@ -318,7 +319,8 @@ def _claim_conflict(
         )
     if not claim.may_give_back:
         return ClaimedApprovalError(
-            f"approval {approval.id} has already been spent on the tool call that is running: a decision cannot stop it"
+            f"approval {approval.id} has already been spent on the tool call that is running: "
+            "a decision does not give it back"
         )
     if claim.effect:
         return ClaimedApprovalError(
@@ -463,10 +465,11 @@ async def held_for_execution(store: Any, approval_id: str, *, may_give_back: boo
     block that may give back, and a crash or a restart, after which nothing is
     left to give it back.
 
-    ``may_give_back`` is for a block that is exactly one action call: only the
-    action pipeline and the upload transfer mark an effect, so a block that does
-    anything else (a governed tool's handler, which may change the page itself
-    before it runs an action) would be given back on a refusal after its change.
+    ``may_give_back`` is for a block that is exactly one action call: the action
+    pipeline, the upload transfer and a governed call's page read
+    (tool_call_effect_started) mark an effect, so a block that does anything
+    else (a governed tool's handler, which may change the browser outside those)
+    would be given back on a refusal after its change.
     """
     try:
         hold = await store.claim_execution(approval_id, may_give_back=may_give_back)

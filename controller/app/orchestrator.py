@@ -37,8 +37,9 @@ logger = logging.getLogger(__name__)
 OBSERVE_RETRY_DELAY_SECONDS = 0.5
 # The decision comment on an approval the agent gave itself.
 AUTONOMOUS_APPROVAL_COMMENT = "Approved by the agent (AUTONOMOUS_APPROVALS=true)"
-# What a failed step's error says, whatever went wrong: the provider's status, its text and a path in an OS error stay
-# in the log (the step's ERROR line), and reach neither the caller nor a job's record.
+# What a failed step's error says, unless a target classification failed or the agent pause refused it: the provider's
+# status, its text and a path in an OS error stay in the log (the step's ERROR line), and reach neither the caller nor
+# a job's record.
 PROVIDER_FAILED_ERROR = "Provider request failed"
 STEP_FAILED_ERROR = "Agent step failed"
 # What a provider's failure is answered with: its status is the provider's, so it is fixed here.
@@ -179,8 +180,8 @@ class BrowserOrchestrator:
                         exc.approval.id, comment=AUTONOMOUS_APPROVAL_COMMENT, decided_via="agent"
                     )
                 except PermissionError:
-                    # An operator turned this action down, or decided this
-                    # approval already: it waits for them.
+                    # An operator turned this action or another down (the agent
+                    # pause), or decided this approval: it waits for them.
                     raise exc from None
                 logger.info(
                     "agent approved its own %s action %s in session %s (AUTONOMOUS_APPROVALS)",

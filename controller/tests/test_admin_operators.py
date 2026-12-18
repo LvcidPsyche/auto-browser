@@ -168,6 +168,17 @@ class ListedOperatorsTests(_Controller):
         self.assertEqual(self.stored(), before)
         self.cleanup.assert_not_awaited()
 
+    def test_lift_agent_pause_refuses_non_admin_before_body_validation(self) -> None:
+        for body_label, body in (
+            ("missing body", None),
+            ("wrong type", {"comment": 5}),
+            ("extra key", {"x": 1}),
+        ):
+            for who, caller in OTHERS.items():
+                with self.subTest(body=body_label, who=who):
+                    refused = self.route(caller, "POST", "/approvals/agent-pause/lift", body)
+                    self.assertEqual((refused.status_code, refused.json()), (403, {"detail": ADMIN_OPERATOR_REQUIRED}))
+
     def test_every_admin_route_answers_a_listed_operator(self) -> None:
         self.assert_every_route_answers(ADMIN)
 
