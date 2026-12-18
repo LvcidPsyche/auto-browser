@@ -292,9 +292,7 @@ class RetentionTests(RetentionBase):
         return approval.id
 
     async def test_an_operators_rejection_kept_under_a_key_that_is_gone_goes_once_past_the_retention(self) -> None:
-        # In controller scope it matches no call any more, so it refuses nothing (_operator_rejected). Kept for good
-        # where its action could still be asked for, it was counted in a warning at every start that nothing an
-        # operator did ended.
+        # Check retention and the startup warning for rejections under a missing digest key.
         standing = await self._rejected_tool_call("a")
         in_a_session = await self._rejected_tool_call("b", session_id="open00000001")
         recent = await self._rejected_tool_call("c")

@@ -8,6 +8,7 @@ import os
 import secrets
 import sqlite3
 import stat
+import threading
 import time
 from contextlib import closing
 from pathlib import Path
@@ -103,6 +104,9 @@ class ApprovalStoreBackend(Protocol):
 class FileApprovalStore:
     def __init__(self, root: str | Path):
         self.root = Path(root)
+        # The arguments writes running in worker threads (_write_arguments_sync), and the guard of their count.
+        self._arguments_writes = 0
+        self._arguments_writes_guard = threading.Lock()
 
     async def startup(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
@@ -270,7 +274,21 @@ class FileApprovalStore:
 
     # A tool call's whole arguments, beside its record: not *.json, so a listing never reads them.
     async def write_arguments(self, approval_id: str, arguments: str) -> None:
-        await asyncio.to_thread(atomic_write_text, self._arguments_path(approval_id), arguments, mode=PRIVATE_FILE_MODE)
+        await asyncio.to_thread(self._write_arguments_sync, approval_id, arguments)
+
+    def _write_arguments_sync(self, approval_id: str, arguments: str) -> None:
+        with self._arguments_writes_guard:
+            self._arguments_writes += 1
+        try:
+            atomic_write_text(self._arguments_path(approval_id), arguments, mode=PRIVATE_FILE_MODE)
+        finally:
+            with self._arguments_writes_guard:
+                self._arguments_writes -= 1
+
+    def arguments_writing(self) -> bool:
+        """Whether an arguments write runs in a worker thread."""
+        with self._arguments_writes_guard:
+            return self._arguments_writes > 0
 
     async def read_arguments(self, approval_id: str) -> str:
         return await asyncio.to_thread(self._read_arguments_sync, approval_id)

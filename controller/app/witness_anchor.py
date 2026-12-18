@@ -77,6 +77,29 @@ def exclusive_lock(handle: IO[Any]) -> Iterator[None]:
         handle.seek(position)
 
 
+def try_exclusive_lock(handle: IO[Any]) -> bool:
+    """Take exclusive_lock's lock on an open file without waiting: whether it was taken."""
+    handle.seek(0)
+    try:
+        if _HAVE_FCNTL:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        else:
+            # The byte exclusive_lock locks.
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    except (BlockingIOError, PermissionError):
+        return False
+    return True
+
+
+def release_lock(handle: IO[Any]) -> None:
+    """Let go of a lock try_exclusive_lock took, before its handle closes: Windows asks for that."""
+    handle.seek(0)
+    if _HAVE_FCNTL:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    else:
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+
+
 @contextmanager
 def shared_lock(handle: IO[Any]) -> Iterator[None]:
     """Hold a lock on an open file that exclusive_lock (an append's) waits for, and another reader's does not.

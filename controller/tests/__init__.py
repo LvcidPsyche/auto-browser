@@ -11,6 +11,7 @@ tests.
 import atexit
 import os
 import shutil
+import sys
 import tempfile
 
 from app.config import Settings
@@ -54,6 +55,20 @@ Settings.model_config = {**Settings.model_config, "env_file": None}
 # need a particular root set it themselves, after this runs.
 _DATA_ROOT = tempfile.mkdtemp(prefix="auto-browser-tests-")
 atexit.register(shutil.rmtree, _DATA_ROOT, ignore_errors=True)
+
+
+def _close_the_approval_store_locks() -> None:
+    """Close the lock files the suite's lifespans kept open, so the removal above can delete them on Windows."""
+    store_lock = sys.modules.get("app.approval_store_lock")
+    if store_lock is None:
+        return
+    for handle in store_lock._held.values():
+        store_lock.release_lock(handle)
+        handle.close()
+
+
+# Registered after the removal, so it runs first.
+atexit.register(_close_the_approval_store_locks)
 for _name, _relative in {
     "ARTIFACT_ROOT": "artifacts",
     "UPLOAD_ROOT": "uploads",

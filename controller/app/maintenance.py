@@ -18,6 +18,13 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# The roots the sweep removes aged files from: pairs of Settings fields, a root and its retention in hours.
+CLEANUP_ROOTS = (
+    ("artifact_root", "artifact_retention_hours"),
+    ("upload_root", "upload_retention_hours"),
+    ("auth_root", "auth_retention_hours"),
+)
+
 
 @dataclass(slots=True)
 class CleanupStats:
@@ -188,11 +195,7 @@ class MaintenanceService:
                     logger.exception("cleanup sweep failed; the maintenance loop continues")
 
     def _cleanup_roots(self) -> list[tuple[str, float]]:
-        return [
-            (self.settings.artifact_root, self.settings.artifact_retention_hours),
-            (self.settings.upload_root, self.settings.upload_retention_hours),
-            (self.settings.auth_root, self.settings.auth_retention_hours),
-        ]
+        return [(getattr(self.settings, root), getattr(self.settings, hours)) for root, hours in CLEANUP_ROOTS]
 
     def _protected_roots(self) -> list[Path]:
         protected: list[Path] = [Path(self.settings.auth_root).resolve() / "profiles"]

@@ -288,8 +288,7 @@ class ToolCallDigestTests(ApprovalBindingBase):
         self.assertNotEqual(again, approval_id)
 
     async def test_an_operators_rejection_kept_under_a_key_that_is_gone_no_longer_refuses_the_agent(self) -> None:
-        # What a lost key costs, as the docs and the start's warning say: in controller scope the rejection matches
-        # no call once the agent pause is lifted. The pause stands whatever the key.
+        # A rejection under a missing digest key keeps the agent paused through startup.
         self.manager.settings.autonomous_approvals = True
         stand_in = _stand_in(_plain("{}"))
 
@@ -317,7 +316,7 @@ class ToolCallDigestTests(ApprovalBindingBase):
         # The start said so, though nothing pending or approved is kept under the lost key.
         [warning] = logged.output
         self.assertIn("1 operator rejection(s) of tool calls in controller scope", warning)
-        self.assertIn("no longer stop an agent's own approval of the same call", warning)
+        self.assertIn(f"Restore the matching key at {Path(restarted.file_store.root) / DIGEST_KEY_FILE}", warning)
 
     def test_the_dashboard_reads_a_stored_stand_in_as_its_tool(self) -> None:
         js_pattern = re.search(r"&& /(.+?)/\.exec", _DASHBOARD_HTML).group(1)
@@ -639,8 +638,6 @@ class StoredDigestTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("1 operator rejection(s) of tool calls in controller scope", "\n".join(logged.output))
 
     async def test_a_start_counts_the_operators_rejections_kept_under_a_key_that_is_gone(self) -> None:
-        # Nothing said so: in controller scope such a rejection no longer stops an agent's own approval of the call it
-        # refused.
         store = await self._store()
         root, _ = self._paths("file")
         by_an_operator = await self._asked(store, _plain("operator"), session_id=CONTROLLER_SCOPE)

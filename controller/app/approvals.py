@@ -7,7 +7,8 @@ import logging
 import re
 import secrets
 import time
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -113,6 +114,8 @@ _ORIGIN_NAMES: dict[str, str] = {"action": "a browser action", "tool_call": "a t
 _UNREADABLE_TIME = (ValueError, OverflowError, OSError)
 # The agent pause a store holds with no pause file (ApprovalStore._pause).
 _NO_PAUSE = AgentPause(version=1, paused_by=(), lifted_at=None, lifted_by=None)
+# Poll interval for approval writes during shutdown.
+_WRITES_POLL_SECONDS = 0.05
 
 
 def _text_sha256(text: str) -> str:
@@ -182,6 +185,8 @@ class ApprovalStore:
         may_use: Callable[[ApprovalRecord], Awaitable[bool]] | None = None,
     ):
         self._lock = asyncio.Lock()
+        # The tasks in _locked(), waiting for the store's lock or holding it.
+        self._lock_users = 0
         # Operators who may not approve what they asked for (APPROVAL_REFUSE_SELF_APPROVAL_OPERATORS); empty, the
         # default and a bare store's, refuses nobody.
         self.refuse_self_approval = frozenset(refuse_self_approval)
@@ -270,9 +275,8 @@ class ApprovalStore:
         await self._load_the_pause()
 
     async def _load_the_pause(self) -> None:
-        """Read the agent pause from AGENT_PAUSE_FILE at a start: none without the file, and paused for one it cannot
-        read, with an ERROR line; the start goes on."""
-        async with self._lock:
+        """Read the pause file at startup and log unreadable state as paused."""
+        async with self._locked():
             try:
                 pause = await asyncio.to_thread(self.file_store.read_agent_pause)
             except (OSError, ValueError) as exc:
@@ -285,6 +289,29 @@ class ApprovalStore:
                 return
             self._pause = pause or _NO_PAUSE
 
+    @asynccontextmanager
+    async def _locked(self) -> AsyncIterator[None]:
+        """Hold the store's lock, counted in _lock_users from before the wait for it to after its release."""
+        self._lock_users += 1
+        try:
+            async with self._lock:
+                yield
+        finally:
+            self._lock_users -= 1
+
+    async def wait_for_writes(self, timeout: float) -> None:
+        """Wait up to ``timeout`` for the store's writes, and log a warning when one outlasts it."""
+        deadline = time.monotonic() + timeout
+        while self._writing():
+            if time.monotonic() >= deadline:
+                logger.warning("an approval write outlasted the shutdown's %.0f s wait", timeout)
+                return
+            await asyncio.sleep(_WRITES_POLL_SECONDS)
+
+    def _writing(self) -> bool:
+        """Whether a store write runs or waits for the lock."""
+        return self._lock_users > 0 or self.file_store.arguments_writing()
+
     async def _catch_sqlite_up(self) -> None:
         """Copy into SQLite every file record it lacks or holds differently, before SQLite is primary again.
 
@@ -292,9 +319,9 @@ class ApprovalStore:
         SQLite failed ran on the file store alone, and an approval spent then (executed) still read approved
         in SQLite at the next start, so it ran twice.
 
-        What holds within one process: writes under the lock land whole and in order (_persist), and one whose
+        What holds within one process: writes under the lock run one at a time, in order (_persist), and one whose
         SQLite half fails puts the file record back (_write), so a file record that differs is a write SQLite
-        missed, or one cut off by the process dying between the two. What does not: records stored by 1.11.1,
+        missed, or one cut off between the two. What does not: records stored by 1.11.1,
         several workers sharing the store (the lock is per process), and a restored backup can leave a file
         record that differs without being the latest word. So SQLite's executed record stays over a file record
         of another status whatever its time: a later one is a give-back SQLite never took (cut off by a crash,
@@ -374,7 +401,7 @@ class ApprovalStore:
         refused (_operator_rejected).
         """
         try:
-            async with self._lock:
+            async with self._locked():
                 rewritten = 0
                 failed: list[str] = []
                 unreadable = 0
@@ -429,10 +456,8 @@ class ApprovalStore:
             )
         if rejections:
             logger.warning(
-                "approval store: %d operator rejection(s) of tool calls in controller scope are kept under another key "
-                "than %s now holds (replaced since, or unreadable at an earlier start): they no longer stop an agent's "
-                "own approval of the same call there, which matters only under AUTONOMOUS_APPROVALS. Reject the call "
-                "again when it is asked for, turn AUTONOMOUS_APPROVALS off, or restore the key file",
+                "approval store: %d operator rejection(s) of tool calls in controller scope are kept under another key. "
+                "Restore the matching key at %s, reject the tool call again, or disable AUTONOMOUS_APPROVALS",
                 rejections,
                 self.file_store.root / DIGEST_KEY_FILE,
             )
@@ -448,7 +473,7 @@ class ApprovalStore:
         stores = [self.file_store]
         if sqlite_ready and self.sqlite_store is not None:
             stores.append(self.sqlite_store)
-        async with self._lock:
+        async with self._locked():
             for store in stores:
                 try:
                     records = await store.list()
@@ -534,8 +559,8 @@ class ApprovalStore:
         """Delete the approvals decided more than ``retention_days`` ago, from both stores: how many went.
 
         Run at startup and by each maintenance sweep. Kept whatever their age: a pending approval; one an
-        execution holds; one the agent pause holds (_agent_paused); an approved one that has not expired, which can
-        still run its action; an operator's rejection in controller scope, where
+        execution holds; one the agent pause holds (_agent_paused); an unexpired approval;
+        an operator's rejection in controller scope, where
         it still refuses an agent's approval of the same request (_operator_rejected), unless it is a tool
         call's kept under a key that is gone, which matches no request (_kept_under_a_key_that_is_gone: never
         in a process that could not use the key file); and a record whose decision (or, approved, expiry) time
@@ -561,7 +586,7 @@ class ApprovalStore:
         return removed
 
     async def _prune_decided(self) -> int:
-        async with self._lock:
+        async with self._locked():
             if self.sqlite_store is not None and self._primary is not self.sqlite_store:
                 if not self._retention_waits_for_sqlite:
                     self._retention_waits_for_sqlite = True
@@ -664,7 +689,7 @@ class ApprovalStore:
         field_read: ApprovalFieldRead = "unread",
     ) -> ApprovalRecord:
         """Store or reuse a pending approval with its field reading and reason. Store tool arguments beside it."""
-        async with self._lock:
+        async with self._locked():
             await self._sweep_arguments()
             owner = verified_operator()
             existing = await self._find_matching_pending(
@@ -780,7 +805,7 @@ class ApprovalStore:
         """
         if _active_hold(approval_id) is not None:
             return None
-        async with self._lock:
+        async with self._locked():
             approval, cancelled = await self._mark_executed(approval_id)
             # Made with the write, under the lock: a decision that reads the record next finds the claim.
             hold = ExecutionHold(approval_id, approval.origin)
@@ -827,7 +852,7 @@ class ApprovalStore:
         since: decided here, under the lock a withdraw takes, so the ending does
         not depend on whether the withdraw landed before or after the block ended.
         """
-        async with self._lock:
+        async with self._locked():
             if hold.rejection is None and not hold.gives_back_on_its_own:
                 return None
             approval = await self.get(hold.approval_id)
@@ -931,7 +956,7 @@ class ApprovalStore:
             logger.exception("could not audit the rejection of approval %s that did not apply", hold.approval_id)
 
     async def mark_executed(self, approval_id: str) -> ApprovalRecord:
-        async with self._lock:
+        async with self._locked():
             approval, cancelled = await self._mark_executed(approval_id)
         if cancelled:
             raise asyncio.CancelledError
@@ -1024,7 +1049,7 @@ class ApprovalStore:
     ) -> Decision:
         """Approve or reject ``approval_id``, or, while its action holds it, put the decision on the claim."""
         decided_by = verified_operator()
-        async with self._lock:
+        async with self._locked():
             approval = await self.get(approval_id)
             if status == "approved" and decided_via != "agent":
                 # Before the claim: withdrawing a reject that waits on one is an approve of the same request.
@@ -1092,13 +1117,12 @@ class ApprovalStore:
             if decided_via == "agent":
                 await self._persist(approval)
             elif status == "rejected":
-                # Before the record's write, with nothing awaited before the claims are flagged: a failed write leaves
-                # the agent paused, and its held actions stopped.
+                # Suspend self-approved holds that have not reached their effect.
                 self._suspend_the_agents_claims()
                 await self._pause_for(approval.id)
                 await self._persist(approval)
             else:
-                # After the record's write: a failed write leaves the agent paused.
+                # Persist the approval before updating the pause.
                 await self._persist(approval)
                 await self._unpause_for(approval.id)
         return Decision(approval)
@@ -1243,14 +1267,14 @@ class ApprovalStore:
                 claim.suspended = True
 
     async def _pause_for(self, approval_id: str) -> None:
-        """Add an operator's rejection to the agent pause: in memory, then in its file."""
+        """Add an operator's rejection to the agent pause."""
         if approval_id not in self._pause.paused_by:
             self._pause = self._pause.model_copy(update={"paused_by": (*self._pause.paused_by, approval_id)})
         if not self._pause_unreadable:
             await self._write_the_pause(self._pause)
 
     async def _write_the_pause_holding(self, approval_id: str) -> None:
-        """Write the pause file when the pause holds ``approval_id``; a failed write is logged."""
+        """Refresh the pause file for a tracked rejection when the pause state is readable."""
         if approval_id not in self._pause.paused_by or self._pause_unreadable:
             return
         try:
@@ -1259,7 +1283,7 @@ class ApprovalStore:
             logger.exception("approval store: the agent pause file was not written for %s", approval_id)
 
     async def _unpause_for(self, approval_id: str) -> None:
-        """Take an approval out of the agent pause: from its file, then from memory."""
+        """Remove the rejection from the agent pause."""
         if approval_id not in self._pause.paused_by:
             return
         kept = tuple(paused for paused in self._pause.paused_by if paused != approval_id)
@@ -1280,14 +1304,14 @@ class ApprovalStore:
             raise asyncio.CancelledError
 
     async def lift_agent_pause(self, comment: str | None = None) -> list[str] | None:
-        """End the agent pause and audit it. Return the ids it held or None."""
+        """Lift an active pause and return its rejection IDs."""
         lifted, cancelled = await _run_through(self._lift_agent_pause(comment))
         if cancelled:
             raise asyncio.CancelledError
         return lifted
 
     async def _lift_agent_pause(self, comment: str | None) -> list[str] | None:
-        async with self._lock:
+        async with self._locked():
             await asyncio.to_thread(self.file_store.agent_pause_path)
             if not self._agent_paused():
                 return None
@@ -1332,7 +1356,7 @@ class ApprovalStore:
                 )
             )
             for other in await self.list(status="rejected", session_id=approval.session_id)
-            # Only the same requester's rejection counts, not another operator's.
+            # Match the rejection by requester.
             if other.owner == approval.owner
         )
 

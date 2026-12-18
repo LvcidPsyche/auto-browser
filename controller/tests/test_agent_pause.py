@@ -235,7 +235,7 @@ class ScopeTests(PauseBase):
 
 
 class PauseFileTests(unittest.IsolatedAsyncioTestCase):
-    """The pause is read from its file at a start, and from nothing else."""
+    """Check how startup loads the pause file."""
 
     async def asyncSetUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -555,7 +555,7 @@ class LiftTests(PauseBase):
         self.assertEqual((await self.lift(ALICE)).status_code, 200)
         await self.assert_not_paused()
 
-    async def test_the_lift_lets_the_held_actions_the_pause_stopped_go_on(self) -> None:
+    async def test_lifting_the_pause_clears_a_held_actions_suspension(self) -> None:
         rejected = await self.asked(DELETE)
         own, go, action = await self.agent_claimed_and_waiting()
         await self.manager.reject(rejected, comment="no")
@@ -603,8 +603,7 @@ class LiftTests(PauseBase):
         self.assertEqual(json.loads(self.pause_file.read_text(encoding="utf-8"))["paused_by"], [])
         self.assertTrue(await agent_may_approve(self.store))
 
-    async def test_a_lift_writes_a_pause_file_that_cannot_be_read_anew(self) -> None:
-        self.pause_file.parent.mkdir(parents=True, exist_ok=True)
+    async def test_a_lift_rewrites_an_unreadable_pause_file(self) -> None:
         self.pause_file.write_text("\x00 not json", encoding="utf-8")
         with self.assertLogs("app.approvals", level="ERROR"):
             await self.restart()
@@ -685,7 +684,7 @@ class LiftTests(PauseBase):
 
 
 def _unexpected_pause_references(path: str, source: str) -> list[tuple[str, str, str]]:
-    """Find pause references outside their allowed functions."""
+    """Check allowlisted spellings and scopes in the AST."""
 
     def scan(node: ast.AST, scope: str) -> Iterator[tuple[str, str, str]]:
         if isinstance(node, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):

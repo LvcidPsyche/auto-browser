@@ -15,6 +15,7 @@ from . import process_hardening
 from .action_errors import BrowserActionError, SessionNotFoundError
 from .api_token import ensure_api_credential, ensure_takeover_token
 from .app_factory import build_controller_services, create_controller_app
+from .approval_store_lock import APPROVAL_WRITES_WAIT_SECONDS, approval_store_held
 from .auth_policy import has_named_credentials
 from .compliance import apply_compliance_template, write_compliance_manifest
 from .config import get_settings
@@ -68,54 +69,76 @@ takeover_refusals = TakeoverRefusalWindows()
 maintenance.write_held_refusals = partial(write_held_takeover_refusals, manager, takeover_refusals, finished_only=True)
 
 
+async def _shut_down() -> None:
+    """The shutdown steps in order, the wait for the approval store's writes last; a step's Exception is logged, and
+    the first is raised after the last step."""
+    steps = (
+        ("maintenance", maintenance.shutdown),
+        ("cron service", cron_service.shutdown),
+        ("job queue", job_queue.shutdown),
+        ("held takeover refusals", partial(write_held_takeover_refusals, manager, takeover_refusals)),
+        ("browser manager", manager.shutdown),
+        ("approval writes", partial(manager.approvals.wait_for_writes, APPROVAL_WRITES_WAIT_SECONDS)),
+    )
+    failures: list[Exception] = []
+    for name, step in steps:
+        try:
+            await step()
+        except Exception as exc:
+            logger.error("shutdown: the %s step failed: %s", name, error_text_for_log(exc))
+            failures.append(exc)
+    if failures:
+        raise failures[0]
+
+
 @asynccontextmanager
 async def lifespan(application: FastAPI):
-    # First, before any temp file, child or OCR: the controller's own temp files out of the /tmp a sandboxed CLI writes.
-    process_hardening.use_private_temp_directory()
-    # Before anything starts a child (W2-27): a process of the controller's uid can read a dumpable controller's
-    # whole environment through /proc/PID/environ. Through the module, so the test suite can keep itself dumpable.
-    process_hardening.make_non_dumpable()
-    # Before anything can run OCR (W5-1): pytesseract starts Tesseract with the controller's whole environment.
-    process_hardening.confine_tesseract_environment()
-    # Before the runtime policy below, so that it sees a token loaded or generated from
-    # API_TOKEN_FILE. Not at import: tests and dev harnesses import this module.
-    ensure_api_credential(settings)
-    # After it, so a token loaded from API_TOKEN_FILE counts as an agent's credential the takeover token must differ from.
-    ensure_takeover_token(settings)
-    if _compliance_template and _compliance_overrides is not None:
-        write_compliance_manifest(
-            template_name=_compliance_template,
-            overrides=_compliance_overrides,
-            output_path=Path(settings.compliance_manifest_path),
-        )
-        logger.info("compliance template applied: %s", _compliance_template)
-    policy_report = validate_runtime_policy(settings)
-    if policy_report.errors:
-        raise RuntimeError("Invalid runtime policy:\n- " + "\n- ".join(policy_report.errors))
-    for warning in policy_report.warnings:
-        logger.warning("runtime policy warning: %s", warning)
-    warn_about_ownerless_personas(proxy_store, named_tokens=has_named_credentials(settings))
-    # A start of the lifespan has no /readyz answer yet, and no probe in flight on a closed event loop.
-    application.state.readyz_answer = None
-    await manager.startup()
-    await job_queue.startup()
-    await cron_service.startup()
-    await maintenance.startup()
-    try:
-        from .startup.extensions import register_extensions
+    # First: one process per approval store (approval_store_lock.py). A start refused here runs no other step of the
+    # lifespan.
+    async with approval_store_held(settings.approval_root, settings.state_db_path):
+        # Before any temp file, child or OCR: the controller's own temp files out of the /tmp a sandboxed CLI writes.
+        process_hardening.use_private_temp_directory()
+        # Before anything starts a child (W2-27): a process of the controller's uid can read a dumpable controller's
+        # whole environment through /proc/PID/environ. Through the module, so the test suite can keep itself dumpable.
+        process_hardening.make_non_dumpable()
+        # Before anything can run OCR (W5-1): pytesseract starts Tesseract with the controller's whole environment.
+        process_hardening.confine_tesseract_environment()
+        # Before the runtime policy below, so that it sees a token loaded or generated from
+        # API_TOKEN_FILE. Not at import: tests and dev harnesses import this module.
+        ensure_api_credential(settings)
+        # After it, so a token loaded from API_TOKEN_FILE counts as an agent's credential the takeover token must
+        # differ from.
+        ensure_takeover_token(settings)
+        if _compliance_template and _compliance_overrides is not None:
+            write_compliance_manifest(
+                template_name=_compliance_template,
+                overrides=_compliance_overrides,
+                output_path=Path(settings.compliance_manifest_path),
+            )
+            logger.info("compliance template applied: %s", _compliance_template)
+        policy_report = validate_runtime_policy(settings)
+        if policy_report.errors:
+            raise RuntimeError("Invalid runtime policy:\n- " + "\n- ".join(policy_report.errors))
+        for warning in policy_report.warnings:
+            logger.warning("runtime policy warning: %s", warning)
+        warn_about_ownerless_personas(proxy_store, named_tokens=has_named_credentials(settings))
+        # A start of the lifespan has no /readyz answer yet, and no probe in flight on a closed event loop.
+        application.state.readyz_answer = None
+        await manager.startup()
+        await job_queue.startup()
+        await cron_service.startup()
+        await maintenance.startup()
+        try:
+            from .startup.extensions import register_extensions
 
-        register_extensions(application)
-        maintenance.harness_service = getattr(application.state, "harness_service", None)
-    except Exception as exc:
-        logger.error("v1.0 extensions init failed (non-fatal): %s", error_text_for_log(exc))
-    try:
-        yield
-    finally:
-        await maintenance.shutdown()
-        await cron_service.shutdown()
-        await job_queue.shutdown()
-        await write_held_takeover_refusals(manager, takeover_refusals)
-        await manager.shutdown()
+            register_extensions(application)
+            maintenance.harness_service = getattr(application.state, "harness_service", None)
+        except Exception as exc:
+            logger.error("v1.0 extensions init failed (non-fatal): %s", error_text_for_log(exc))
+        try:
+            yield
+        finally:
+            await _shut_down()
 
 
 app = create_controller_app(services=services, version=_VERSION, lifespan=lifespan)
