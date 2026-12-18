@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 from uuid import uuid4
 
-from .approval_display import FIELD_TEXT_HIDDEN, HIDDEN_REASON, approval_reason
+from .approval_display import FIELD_TEXT_HIDDEN, REDACTED_MARK, approval_reason
 from .approvals import SENSITIVE_TEXT_PREFIX
 from .audit import get_current_operator
 from .models import (
@@ -71,24 +71,18 @@ class AgentJobStore:
     @staticmethod
     def _scrub_step_dict(step: dict[str, Any]) -> tuple[bool, bool]:
         decision = step.get("decision")
-        if not isinstance(decision, dict):
-            return False, False
         execution = step.get("execution") if isinstance(step.get("execution"), dict) else {}
         target = execution.get("target") if isinstance(execution.get("target"), dict) else {}
         approval = execution.get("approval") if isinstance(execution.get("approval"), dict) else {}
         action = approval.get("action") if isinstance(approval.get("action"), dict) else {}
-        field_read = approval.get("field_read", "unread")
-        field_read = field_read if isinstance(field_read, str) else "unread"
+        field_read = approval.get("field_read") if isinstance(approval.get("field_read"), str) else "unread"
         stored_text = action.get("text")
+        digested = isinstance(stored_text, str) and stored_text.startswith(SENSITIVE_TEXT_PREFIX)
         is_type = decision.get("action") == "type"
         protected_approval = (
             action.get("action") == "type"
             and bool(stored_text)
-            and (
-                field_read in FIELD_TEXT_HIDDEN
-                or action.get("sensitive") is True
-                or (isinstance(stored_text, str) and stored_text.startswith(SENSITIVE_TEXT_PREFIX))
-            )
+            and (field_read in FIELD_TEXT_HIDDEN or action.get("sensitive") is True or digested)
         )
         is_secret = (
             bool(decision.get("sensitive"))
@@ -96,31 +90,29 @@ class AgentJobStore:
             or target.get("text_redacted") is True
             or (
                 is_type
-                and (protected_approval or (decision.get("text") == HIDDEN_REASON and step.get("raw_text") is None))
+                and (protected_approval or (decision.get("text") == REDACTED_MARK and step.get("raw_text") is None))
             )
         )
         changed = False
         if protected_approval and approval.get("origin", "action") == "action":
-            shown_text = FIELD_TEXT_HIDDEN.get(field_read, HIDDEN_REASON)
-            if (
-                action.get("sensitive")
-                and isinstance(stored_text, str)
-                and stored_text.startswith(SENSITIVE_TEXT_PREFIX)
-            ):
-                shown_text = stored_text
-            reason = approval_reason(approval.get("controller_reason"), HIDDEN_REASON)
-            if (stored_text, action.get("reason"), approval.get("reason")) != (shown_text, HIDDEN_REASON, reason):
-                action.update(text=shown_text, reason=HIDDEN_REASON)
+            shown_text = (
+                stored_text
+                if action.get("sensitive") and digested
+                else FIELD_TEXT_HIDDEN.get(field_read, REDACTED_MARK)
+            )
+            reason = approval_reason(approval.get("controller_reason"), REDACTED_MARK)
+            if (stored_text, action.get("reason"), approval.get("reason")) != (shown_text, REDACTED_MARK, reason):
+                action.update(text=shown_text, reason=REDACTED_MARK)
                 approval["reason"] = reason
                 changed = True
         if not is_secret:
             return changed, False
         typed_text = decision.get("text")
-        if isinstance(typed_text, str) and typed_text and typed_text != HIDDEN_REASON:
-            decision["text"] = HIDDEN_REASON
+        if isinstance(typed_text, str) and typed_text and typed_text != REDACTED_MARK:
+            decision["text"] = REDACTED_MARK
             changed = True
-        if decision.get("reason") != HIDDEN_REASON:
-            decision["reason"] = HIDDEN_REASON
+        if decision.get("reason") != REDACTED_MARK:
+            decision["reason"] = REDACTED_MARK
             changed = True
         if step.get("raw_text") is not None:
             step["raw_text"] = None
@@ -156,13 +148,13 @@ class AgentJobStore:
             checkpoints = raw.get("checkpoints")
             if isinstance(checkpoints, list):
                 for checkpoint in checkpoints:
-                    if not isinstance(checkpoint, dict) or checkpoint.get("reason") in (None, HIDDEN_REASON):
+                    if not isinstance(checkpoint, dict) or checkpoint.get("reason") in (None, REDACTED_MARK):
                         continue
                     index = checkpoint.get("step_index")
                     if not isinstance(index, int):
                         continue
                     if protected_steps.get(index, checkpoint.get("action") == "type"):
-                        checkpoint["reason"] = HIDDEN_REASON
+                        checkpoint["reason"] = REDACTED_MARK
                         changed = True
             if changed:
                 try:

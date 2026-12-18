@@ -1256,13 +1256,10 @@ class BrowserActionService:
         # action is one whose target is read at all.
         label = decision.risk_category
         reads_its_target = self._reads_its_target(decision)
-        try:
-            decision, asked_for_its_target = await self._click_risk_from_its_target(
-                session, decision, approval_id=approval_id
-            )
-        except Exception as exc:
-            refused_before_effect(exc)
-            raise
+        # No hold is live where a target is read (_reads_its_target), so a failed read has nothing to give back.
+        decision, asked_for_its_target = await self._click_risk_from_its_target(
+            session, decision, approval_id=approval_id
+        )
         approval = await self.require_decision_approval(
             session_id,
             decision,
