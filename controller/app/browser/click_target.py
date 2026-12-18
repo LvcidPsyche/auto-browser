@@ -14,11 +14,10 @@ isolated world (element_world.py), where no page script runs; a point is followe
 into frames of the page's own origin, and a click by coordinates keeps its jitter only while the same element is
 under the moved point (same_element_at). One named by a selector is resolved by Playwright, as the click resolves
 it (``page.locator(selector).first``: CSS that pierces open shadow roots, ``text=``, ``role=``, ``xpath=``, ``>>``
-chains), and described where Playwright evaluates, which is where the page's own script runs. Reading it as CSS in
-the isolated world missed every other dialect, and could read another element than the one clicked (for ``.a, .b``
-Playwright's first match may sit in a shadow root that ``document.querySelector`` never enters). The text that
-steers a model is content on an honest site, not the site's script; a page whose own script is hostile can falsify
-this read, as it can name its button "Continue" or change it after any read.
+chains), and described where Playwright evaluates it. Reading it as CSS in the isolated world missed every other
+dialect, and could read another element than the one clicked (for ``.a, .b`` Playwright's first match may sit in a
+shadow root that ``document.querySelector`` never enters). The read answers the text that steers a model, which is
+content on an honest site.
 
 The press is read once more (reading_presses, refuse_press_not_asked_about). What the action names is not always
 what the mouse goes down on: the button that fills a wrapper the click named, one the page shows as the pointer
