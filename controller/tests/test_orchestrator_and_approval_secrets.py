@@ -476,7 +476,7 @@ class OperatorRejectionAfterRestartTests(unittest.IsolatedAsyncioTestCase):
 
     def _stored_by_1_17_0(self, name: str, text: str = SECRET) -> None:
         """An operator's rejection of a type of ``text`` into #pin as 1.17.0 stored it: the text plain, and no word of
-        how its field read, so it loads as unread and the next start digests it (_digest_legacy_secret_texts)."""
+        how its field read, so it loads as unread and the next start digests it (_protect_stored_approvals)."""
         now = utc_now()
         record = {
             "id": LEGACY_ID,
