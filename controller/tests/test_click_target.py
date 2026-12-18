@@ -817,7 +817,7 @@ class ReadClickTargetTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(click_target, "READ_TIMEOUT_MS", 50), self.assertRaises(BrowserActionError) as stopped:
             await self._read(AsyncMock(), page, selector="text=Delete account")
 
-        self.assertEqual(stopped.exception.code, "target_classification_failed")
+        self.assertEqual((stopped.exception.code, stopped.exception.status_code), ("target_classification_failed", 409))
         self.assertLess(loop.time() - started, 5)
         # The call is cancelled and left behind: it is not waited for.
         await asyncio.sleep(0)
@@ -876,7 +876,9 @@ class ReadClickTargetTests(unittest.IsolatedAsyncioTestCase):
                 ):
                     await self._read(element_ids, _Page(failure), **fields)
 
-                self.assertEqual(stopped.exception.code, "target_classification_failed")
+                self.assertEqual(
+                    (stopped.exception.code, stopped.exception.status_code), ("target_classification_failed", 409)
+                )
 
                 self.assertEqual([record.levelno for record in logged.records], [logging.INFO])
                 info = logged.records[0].getMessage()

@@ -135,7 +135,7 @@ async def test_a_press_read_error_is_refused_and_logged(failure: Exception, capl
     with reading_presses("click", "read", None), pytest.raises(BrowserActionError) as stopped:
         await _read(_ids(failure))
 
-    assert stopped.value.code == "target_classification_failed"
+    assert (stopped.value.code, stopped.value.status_code) == ("target_classification_failed", 409)
     (record,) = [record for record in caplog.records if record.name == "app.browser.click_target"]
     info = record.getMessage()
     assert record.levelno == logging.INFO and "session-7" in info and type(failure).__name__ in info
@@ -165,7 +165,7 @@ async def test_classification_failure_stops_the_action(phase: str) -> None:
     ):
         await service.execute_decision(session.id, action)
 
-    assert stopped.value.code == "target_classification_failed"
+    assert (stopped.value.code, stopped.value.status_code) == ("target_classification_failed", 409)
     assert stopped.value.retryable is True
     assert dispatch.await_count == (0 if phase == "target" else 1)
     page.mouse.down.assert_not_awaited()

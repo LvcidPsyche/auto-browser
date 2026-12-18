@@ -547,7 +547,7 @@ async def test_a_missing_selector_stops_the_click_at_classification(tmp_path: Pa
         with pytest.raises(BrowserActionError) as failed:
             await env.manager.execute_decision(session_id, _click("read", selector="text=No such button"))
 
-        assert failed.value.code == "target_classification_failed"
+        assert (failed.value.code, failed.value.status_code) == ("target_classification_failed", 409)
         assert loop.time() - started < READ_TIMEOUT_MS / 1000 + 3
         assert await env.manager.approvals.list() == []
         assert await _title(env, session_id) == "start"
@@ -924,7 +924,7 @@ async def test_a_classification_timeout_stops_the_click(
                 env.manager.execute_decision(session_id, _click("read", element_id=close["element_id"])), 20
             )
 
-        assert stopped.value.code == "target_classification_failed"
+        assert (stopped.value.code, stopped.value.status_code) == ("target_classification_failed", 409)
         expected = [(READ_TIMEOUT_MS, READ_TIMEOUT_MS, True)]
         if phase == "press":
             expected.append((PRESS_READ_TIMEOUT_MS, PRESS_READ_TIMEOUT_MS, True))

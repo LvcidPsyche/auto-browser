@@ -460,6 +460,77 @@ class WriteFailureTests(PauseBase):
         await self.restart()
         await self.assert_paused()
 
+    async def test_an_approve_whose_record_cannot_be_written_fails_and_leaves_the_agent_paused(self) -> None:
+        rejected = await self.asked(DELETE)
+        await self.manager.reject(rejected, comment="no")
+        persist = self.store._persist
+
+        async def failing_persist(approval: Any) -> None:
+            if approval.id == rejected and approval.status == "approved":
+                raise OSError("disk full")
+            await persist(approval)
+
+        self.store._persist = failing_persist  # type: ignore[method-assign]
+        with self.assertRaisesRegex(OSError, "disk full"):
+            await self.manager.approve(rejected, comment="yes after all")
+        self.store._persist = persist  # type: ignore[method-assign]
+
+        self.assertEqual(await self.status(rejected), "rejected")
+        self.assertEqual(self.store.agent_pause()["paused_by"], (rejected,))
+        await self.restart()
+        self.assertEqual(self.store.agent_pause()["paused_by"], (rejected,))
+
+    async def test_an_approve_whose_pause_write_fails_raises_and_leaves_the_agent_paused(self) -> None:
+        rejected = await self.asked(DELETE)
+        await self.manager.reject(rejected, comment="no")
+
+        with patch.object(self.store.file_store, "write_agent_pause", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                await self.manager.approve(rejected, comment="yes after all")
+
+        self.assertEqual(await self.status(rejected), "approved")
+        self.assertEqual(self.store.agent_pause()["paused_by"], (rejected,))
+        await self.assert_paused()
+        await self.restart()
+        self.assertEqual(self.store.agent_pause()["paused_by"], (rejected,))
+
+    async def test_a_reject_whose_pause_write_fails_still_stops_the_agents_held_action(self) -> None:
+        rejected = await self.asked(DELETE)
+        own, go, action = await self.agent_claimed_and_waiting()
+        with patch.object(self.store.file_store, "write_agent_pause", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                await self.manager.reject(rejected, comment="no")
+        go.set()
+        with self.assertRaises(BrowserActionError) as refused:
+            await asyncio.wait_for(action, WAIT_SECONDS)
+
+        self.assertEqual(refused.exception.code, SUSPENDED)
+        self.assertEqual((self.page.clicks, await self.status(own)), (0, "approved"))
+
+    async def test_a_reject_whose_pause_write_fails_has_dropped_the_held_text(self) -> None:
+        typed = BrowserActionDecision(
+            action="type", reason="card", selector="#card", text="4111", sensitive=True, risk_category="payment"
+        )
+        asked = await self.asked(typed)
+        self.assertIn(asked, self.store._sensitive_texts)
+        with patch.object(self.store.file_store, "write_agent_pause", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                await self.manager.reject(asked, comment="no")
+
+        self.assertEqual(await self.status(asked), "pending")
+        self.assertNotIn(asked, self.store._sensitive_texts)
+
+    async def test_an_approve_leaves_an_unreadable_pause_file_and_the_pause(self) -> None:
+        self.pause_file.write_text("pause", encoding="utf-8")
+        with self.assertLogs("app.approvals", level="ERROR"):
+            await self.restart()
+        rejected = await self.asked(DELETE)
+        await self.manager.reject(rejected, comment="no")
+        await self.manager.approve(rejected, comment="yes after all")
+
+        self.assertEqual(self.pause_file.read_text(encoding="utf-8"), "pause")
+        await self.assert_paused()
+
 
 class StepReportTests(PauseBase):
     async def _step(self, approval_id: str):
@@ -628,6 +699,19 @@ class LiftTests(PauseBase):
         await self.restart()
         self.assertEqual(self.store.agent_pause()["paused_by"], (rejected,))
 
+    async def test_a_lift_whose_pause_write_fails_raises_and_leaves_the_agent_paused(self) -> None:
+        rejected = await self.asked(DELETE)
+        await self.manager.reject(rejected, comment="no")
+
+        with patch.object(self.store.file_store, "write_agent_pause", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                await self.manager.lift_agent_pause(comment="go on")
+
+        self.assertEqual(self.store.agent_pause()["paused_by"], (rejected,))
+        await self.assert_paused()
+        await self.restart()
+        self.assertEqual(self.store.agent_pause()["paused_by"], (rejected,))
+
     async def assert_lift_requires_manual_repair(self) -> None:
         with self.assertLogs("app.approvals", level="ERROR"):
             await self.restart()
@@ -666,6 +750,17 @@ class LiftTests(PauseBase):
         self.assertEqual(await self.status(approval_id), "executed")
         await self.restart()
         self.assertEqual(self.store.agent_pause()["paused_by"], (approval_id,))
+
+    async def test_the_agents_own_reject_of_its_spent_self_approval_does_not_pause_it(self) -> None:
+        approval_id = await self.asked(PAY)
+        await self.agent_approves(approval_id)
+        await self.manager.execute_decision(SESSION, PAY, approval_id=approval_id)
+
+        with self.assertRaisesRegex(ServerStateRefusal, "has already been spent"):
+            await self.manager.reject(approval_id, comment="mine", decided_via="agent")
+
+        self.assertEqual(await self.status(approval_id), "executed")
+        await self.assert_not_paused()
 
     async def test_a_lift_ends_a_pause_whose_rejection_cannot_be_approved_again(self) -> None:
         typed = BrowserActionDecision(
@@ -722,9 +817,27 @@ class PauseReferencesFollowTheAllowlistTests(unittest.TestCase):
     def test_the_source_check_names_the_pause_writers(self) -> None:
         for path in ("tool_gateway/gateway.py", "approvals.py"):
             for name in PAUSE_REFERENCES:
-                with self.subTest(path=path, name=name):
-                    source = f"def helper(store):\n    reference = store.{name}\n"
-                    self.assertEqual(_unexpected_pause_references(path, source), [(path, "helper", name)])
+                cases = {
+                    "attribute": (f"def helper(store):\n    reference = store.{name}\n", "helper"),
+                    "import alias": (
+                        f"def helper():\n    from app import {name} as renamed\n    return renamed\n",
+                        "helper",
+                    ),
+                    "string": (f"def helper(store):\n    return getattr(store, {name!r})\n", "helper"),
+                    "lambda": (f"def helper(store):\n    return lambda: store.{name}\n", "helper.<lambda>"),
+                    "name": (f"def helper():\n    return {name}\n", "helper"),
+                    "definition": (f"def {name}():\n    pass\n", name),
+                }
+                for case, (source, scope) in cases.items():
+                    with self.subTest(path=path, name=name, case=case):
+                        self.assertEqual(_unexpected_pause_references(path, source), [(path, scope, name)])
+
+    def test_the_source_check_names_a_lambda_inside_an_allowed_scope(self) -> None:
+        source = "class ApprovalStore:\n    def decide(self):\n        return lambda: self._pause_for\n"
+        self.assertEqual(
+            _unexpected_pause_references("approvals.py", source),
+            [("approvals.py", "ApprovalStore.decide.<lambda>", "_pause_for")],
+        )
 
     def test_pause_references_follow_the_allowlist(self) -> None:
         app_root = Path(__file__).resolve().parent.parent / "app"

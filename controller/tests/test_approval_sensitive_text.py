@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from app.approval_display import REDACTED_MARK
 from app.approvals import SENSITIVE_TEXT_PREFIX, SENSITIVE_TEXT_RETENTION, ApprovalStore
 from app.models import BrowserActionDecision
 
@@ -124,6 +125,13 @@ class SensitiveApprovalTextTests(unittest.IsolatedAsyncioTestCase):
     async def test_non_sensitive_text_is_kept_for_the_approver_to_read(self) -> None:
         approval = await self.request(typing("Hello team", sensitive=False), field_read="plain")
         self.assertEqual(approval.action.text, "Hello team")
+
+    async def test_sensitive_text_for_a_field_read_as_plain_is_stored_as_a_digest_with_the_reason_hidden(self) -> None:
+        approval = await self.request(typing(SECRET), field_read="plain")
+
+        stored = await self.store.get(approval.id)
+        self.assertTrue(stored.action.text.startswith(SENSITIVE_TEXT_PREFIX))
+        self.assertEqual((stored.reason, stored.action.reason), (REDACTED_MARK, REDACTED_MARK))
 
 
 if __name__ == "__main__":
