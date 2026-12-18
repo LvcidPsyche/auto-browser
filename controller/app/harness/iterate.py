@@ -15,6 +15,7 @@ from typing import Any, Callable, Iterable
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, model_validator
 
+from ..approval_execution import tool_call_effect_started
 from ..session_ownership import may_use, verified_operator
 from ..utils import (
     error_text_for_log,
@@ -546,6 +547,7 @@ class HarnessService:
             if self.max_runs_per_operator > 0:
                 counted = self.store.starting_runs(owner)
                 counted |= await asyncio.to_thread(self.store._owned_runs, owner)
+            tool_call_effect_started()
             admitted = self.store.reserve(run_id, owner, counted, max_owned=self.max_runs_per_operator)
         if not admitted:
             raise ValueError(

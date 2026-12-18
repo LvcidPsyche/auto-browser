@@ -33,6 +33,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from .approval_execution import tool_call_effect_started
 from .audit import get_current_operator
 from .session_ownership import ANONYMOUS, verified_operator
 from .utils import PRIVATE_FILE_MODE, atomic_write_text, error_text, error_text_for_log
@@ -207,6 +208,7 @@ class SessionShareManager:
         with self._store_lock:
             # No link is honoured while the store cannot be read: it is read again before one more is handed out.
             held = self._revocations if self._revocations is not None else self._read_revocations()
+            tool_call_effect_started()
             # One reading of the clock for iat and exp, taken under the lock: a revoke that ends this link takes the
             # lock after it, so its stamp is no earlier than the time exp counts from, and revoke drops a revocation
             # only once a link's longest life has passed since its stamp. Were exp read after the lock, a revoke in
@@ -328,6 +330,7 @@ class SessionShareManager:
             raise ValueError("session_id must not be empty")
         with self._store_lock:
             held = self._revocations if self._revocations is not None else self._read_revocations()
+            tool_call_effect_started()
             stamp = self._next_stamp(time.time())
             # The oldest link a revocation can still matter to was minted just before it, with the longest life, and
             # is good through the whole of its last second (exp is in whole seconds).

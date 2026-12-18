@@ -15,6 +15,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
+from ...approval_execution import tool_call_effect_started
 from ...audit import get_current_operator
 from ...session_ownership import may_use, verified_operator
 from ...utils import (
@@ -339,6 +340,7 @@ class BrowserAuthProfileService:
                     metadata={"error": witness_outcome.block_reason},
                 )
                 raise PermissionError(witness_outcome.block_reason or "Witness policy blocked save_storage_state")
+            tool_call_effect_started()
             # Marker first: state must never sit in the directory without it.
             self.mark_session_auth_dir(session.auth_dir, session.owner)
             auth_info = await self.manager.auth_state.write_storage_state(session.context, safe_path)
@@ -399,6 +401,7 @@ class BrowserAuthProfileService:
         # disk with no metadata, so with no owner, for any caller to load.
         saved_from_url = self.manager._shown_url(session.page)
         saved_from_title = await title_or_blank(self.manager, session)
+        tool_call_effect_started()
         profile_state_path = self.state_base_path(normalized, create=True)
         metadata_path = self.metadata_path(normalized, create=True)
         profile_root_str = os.path.realpath(os.fspath(self.root()))

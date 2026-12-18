@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 from playwright.async_api import Error as PlaywrightError
 
 from ...action_errors import BrowserActionError, SessionNotFoundError
+from ...approval_execution import tool_call_effect_started
 from ...browser_scripts import cap_title
 from ...utils import error_text_for_log
 from ..page_provenance import CLOSED_PAGE_GRACE_SECONDS
@@ -207,6 +208,7 @@ class BrowserTabService:
                 raise ValueError(f"Unknown tab index: {index}")
             if len(pages) == 1:
                 raise ValueError("Cannot close the only open tab in a session")
+            tool_call_effect_started()
             target_page = pages[index]
             was_active = target_page is session.page
             await target_page.close()

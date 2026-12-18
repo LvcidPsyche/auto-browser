@@ -143,9 +143,12 @@ def effect_started() -> None:
 
 
 def tool_call_effect_started() -> None:
-    """Check a governed tool call's holds at its effect: called by locked_read once it holds the session lock.
+    """Check a governed tool call's holds right before its side effect.
 
-    A call flagged by the agent pause is refused with its approval spent.
+    Called by locked_read once it holds the session lock, and by governed tool
+    handlers whose side effect runs outside a page read once their pre-effect
+    waits finish. A call flagged by the agent pause is refused with its
+    approval spent.
     """
     _start_effect(
         tuple(hold for hold in _HELD_APPROVALS.get().values() if hold.origin == "tool_call" and not hold.effect)
@@ -168,7 +171,7 @@ def _start_effect(holds: tuple[ExecutionHold, ...]) -> None:
         if hold.suspended and hold.origin == "tool_call":
             raise ApprovalRefusal(
                 f"approval {hold.approval_id} was approved by the agent, and an operator's rejection paused the "
-                "agent's own approvals before this call reached the page: the call is refused, and its approval "
+                "agent's own approvals before this call took effect: the call is refused, and its approval "
                 "stays spent",
                 code=APPROVAL_SUSPENDED,
             )
@@ -466,10 +469,10 @@ async def held_for_execution(store: Any, approval_id: str, *, may_give_back: boo
     left to give it back.
 
     ``may_give_back`` is for a block that is exactly one action call: the action
-    pipeline, the upload transfer and a governed call's page read
+    pipeline, the upload transfer and governed tool handlers
     (tool_call_effect_started) mark an effect, so a block that does anything
-    else (a governed tool's handler, which may change the browser outside those)
-    would be given back on a refusal after its change.
+    else (a governed tool's handler, which may run several steps) would be given
+    back on a refusal after its change.
     """
     try:
         hold = await store.claim_execution(approval_id, may_give_back=may_give_back)

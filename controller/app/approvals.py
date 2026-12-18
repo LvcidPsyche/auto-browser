@@ -47,6 +47,7 @@ from .approval_execution import (
     held_tool_call_approval,
     refused_before_effect,
     spent_refusal,
+    tool_call_effect_started,
 )
 from .models import (
     ApprovalDecider,
@@ -81,6 +82,7 @@ __all__ = [
     "held_tool_call_approval",
     "refused_before_effect",
     "spent_refusal",
+    "tool_call_effect_started",
 ]
 
 # The scope of an approval that belongs to no session (a governed tool whose
