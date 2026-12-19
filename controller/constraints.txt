@@ -27,7 +27,7 @@ certifi==2026.11.20
     #   requests
 cffi==2.1.1 ; platform_python_implementation != 'PyPy'
     # via cryptography
-charset-normalizer==3.5.2
+charset-normalizer==3.5.3
     # via requests
 click==8.5.1
     # via
@@ -37,19 +37,19 @@ colorama==0.4.6 ; os_name == 'nt' or sys_platform == 'win32'
     # via
     #   build
     #   pytest
-coverage==7.17.4
+coverage==7.18.0
     # via pytest-cov
 cryptography==50.0.2
     # via -r requirements.txt
-cyclonedx-python-lib==11.12.0
+cyclonedx-python-lib==11.14.0
     # via pip-audit
 defusedxml==0.7.1
     # via py-serializable
 docker==7.2.0
     # via -r requirements.txt
-fastapi==0.165.0
+fastapi==0.168.1
     # via -r requirements.txt
-filelock==4.3.0
+filelock==4.6.1
     # via cachecontrol
 greenlet==3.5.6
     # via playwright
@@ -63,11 +63,11 @@ httpcore==1.0.9
     # via httpx
 httptools==0.9.0
     # via uvicorn
-httpx==0.28.1
+httpx==0.29.0
     # via
     #   -r requirements.txt
     #   respx
-idna==3.20
+idna==3.22
     # via
     #   -r requirements.txt
     #   anyio
@@ -83,11 +83,11 @@ mdurl==0.1.2
     # via markdown-it-py
 msgpack==1.2.4
     # via cachecontrol
-opentelemetry-api==1.45.2
+opentelemetry-api==1.46.1
     # via fastapi
 packageurl-python==0.17.6
     # via cyclonedx-python-lib
-packaging==26.3
+packaging==26.4
     # via
     #   build
     #   hatchling
@@ -101,7 +101,7 @@ pillow==13.0.0
     # via
     #   -r requirements.txt
     #   pytesseract
-pip==26.3
+pip==26.3.1
     # via
     #   -r requirements-build.txt
     #   pip-api
@@ -111,7 +111,7 @@ pip-audit==2.10.1
     # via -r requirements-dev.txt
 pip-requirements-parser==32.0.1
     # via pip-audit
-platformdirs==4.14.8
+platformdirs==4.15.1
     # via pip-audit
 playwright==1.65.2
     # via -r requirements.txt
@@ -120,7 +120,7 @@ pluggy==1.7.0
     #   hatchling
     #   pytest
     #   pytest-cov
-prometheus-client==0.26.0
+prometheus-client==0.27.0
     # via -r requirements.txt
 py-serializable==2.2.0
     # via cyclonedx-python-lib
@@ -133,13 +133,13 @@ pydantic==2.14.4
     #   pydantic-settings
 pydantic-core==2.50.5
     # via pydantic
-pydantic-settings==2.16.3
+pydantic-settings==2.16.4
     # via -r requirements.txt
 pygments==2.21.0
     # via
     #   pytest
     #   rich
-pyotp==2.12.1
+pyotp==2.12.5
     # via -r requirements.txt
 pyparsing==3.3.3
     # via pip-requirements-parser
@@ -162,9 +162,9 @@ python-dotenv==1.2.4
     #   uvicorn
 pywin32==312 ; sys_platform == 'win32'
     # via docker
-pyyaml==6.0.4
+pyyaml==6.0.5
     # via uvicorn
-redis==8.1.0
+redis==8.2.1
     # via -r requirements.txt
 requests==2.34.2
     # via
@@ -175,7 +175,7 @@ respx==0.23.1
     # via -r requirements-dev.txt
 rich==15.0.0
     # via pip-audit
-ruff==0.17.6
+ruff==0.17.7
     # via -r requirements-dev.txt
 setuptools==84.2.1
     # via -r requirements-build.txt
@@ -191,7 +191,7 @@ tomli==2.5.0
     #   pip-audit
 tomli-w==1.2.0
     # via pip-audit
-tomlkit==0.15.2
+tomlkit==0.15.3
     # via hatchling
 trove-classifiers==2026.9.21.13
     # via hatchling
@@ -217,13 +217,13 @@ tzdata==2026.6 ; sys_platform == 'win32'
     # via tzlocal
 tzlocal==5.4.5
     # via apscheduler
-urllib3==2.8.0
+urllib3==2.8.1
     # via
     #   docker
     #   requests
-uvicorn==0.54.0
+uvicorn==0.57.0
     # via -r requirements.txt
-uvloop==0.23.0 ; platform_python_implementation != 'PyPy' and sys_platform != 'cygwin' and sys_platform != 'win32'
+uvloop==0.24.0 ; platform_python_implementation != 'PyPy' and sys_platform != 'cygwin' and sys_platform != 'win32'
     # via uvicorn
 watchfiles==1.3.0
     # via uvicorn
