@@ -16,8 +16,7 @@ def register(registry, gateway):
             name="browser.list_proxy_personas",
             description=(
                 "List all configured proxy personas. "
-                "Each persona assigns a named static IP/proxy to a session "
-                "to prevent platform fingerprinting across agents."
+                "Each persona holds a named egress proxy an administrator set up, chosen per session."
             ),
             input_model=EmptyInput,
             handler=gateway._list_proxy_personas,

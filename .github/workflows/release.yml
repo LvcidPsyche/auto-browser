@@ -99,6 +99,8 @@ jobs:
         # Before the upload: another build or pip, or a wheel built by another backend version, stops the release
         # here, with nothing published.
         run: python scripts/check_wheel_build_tools.py controller/constraints.txt dist/*.whl
+      - name: Check built wheels for browser presentation overrides
+        run: python scripts/check_shipped_presentation.py dist/*.whl
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist

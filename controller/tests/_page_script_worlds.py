@@ -553,17 +553,6 @@ SITES: list[Site] = [
          "selector names"),
         ("cdp/passthrough.py", "CDPPassthrough.get_element_intelligence", "self._read_element", None, 1, None,
          "calls that function with the selector"),
-        ("browser_scripts.py", "apply_stealth", '"add_init_script"', None, 1, None,
-         "looks up the call that installs an init script, on a page or a context"),
-        ("browser_scripts.py", "apply_stealth", "add_init_script", "STEALTH_INIT_SCRIPT", 1, "5b63988fff9f",
-         "installs the stealth init script, which runs in each new document before the page's own scripts"),
-        ("browser_scripts.py", "apply_stealth", "add_init_script", None, 1, None,
-         "asks whether what it was given has that call"),
-        ("stealth/fingerprint.py", "apply_fingerprint", "context.add_init_script", "config.init_script()", 1, ANY_SCRIPT,
-         "installs a session's fingerprint init script, likewise"),
-        ("startup/extensions.py", "on_session_created", "apply_fingerprint", None, 1, None,
-         "calls that function with a new session's context"),
-        ("stealth/__init__.py", MODULE_LEVEL, '"apply_fingerprint"', None, 1, None, "exports that function"),
         ("browser/services/session_creation.py", "SessionCreation.create", "context.tracing", None, 1, PLAYWRIGHTS_OWN,
          "starts a trace of the context where ENABLE_TRACING is on: Playwright takes the trace's snapshots with a "
          "script of its own in each document"),
@@ -642,7 +631,7 @@ SITES: list[Site] = [
     *_sites(
         SESSION_PAGES,
         ("browser/services/session_creation.py", "SessionCreation.create", "browser.new_context", None, 1, None,
-         "a session's context: where stealth is on, its init script goes on the context before the first page"),
+         "a session's context, created before the first page"),
         ("browser/services/sessions.py", "BrowserSessionService.enable_shadow_browse", "headed_browser.new_context", None, 1,
          None, "a shadow session's context, set up as a session's is"),
         ("browser/services/session_creation.py", "SessionCreation.create", "context.new_page", None, 1, None, _A_PAGE),
@@ -738,8 +727,6 @@ SOURCES = {
     (_GATEWAY, "McpToolGateway._eval_js"): "085db9f86cde",
     (_GATEWAY, "McpToolGateway._set_local_storage"): "577d5c23269d",
     ("cdp/passthrough.py", "CDPPassthrough._read_element"): "cdc179a98b31",
-    ("stealth/fingerprint.py", "apply_fingerprint"): "cad430470385",
-    ("stealth/fingerprint.py", "FingerprintConfig.init_script"): "52566640035b",
 }
 
 

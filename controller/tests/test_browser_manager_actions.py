@@ -38,7 +38,6 @@ def _settings(root: Path) -> Settings:
         WITNESS_ENABLED=False,
         NETWORK_INSPECTOR_ENABLED=False,
         ENABLE_TRACING=False,
-        STEALTH_ENABLED=False,
     )
 
 

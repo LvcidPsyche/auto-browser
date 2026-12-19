@@ -96,18 +96,15 @@ class AnErrorWithNoTextTests(unittest.IsolatedAsyncioTestCase):
                 browser_manager=None,
                 network_inspectors={},
                 cdp_sessions={},
-                settings=SimpleNamespace(stealth_enabled=True, stealth_profile="light"),
+                settings=SimpleNamespace(),
             )
         )
         with (
             patch("app.cdp.passthrough.CDPPassthrough.from_page", new=AsyncMock(side_effect=_error_with_no_text())),
-            patch("app.stealth.fingerprint.apply_fingerprint", new=AsyncMock()) as apply,
             self.assertLogs("app.startup.extensions", "WARNING") as logged,
         ):
             await extensions.on_session_created(app, "s1", SimpleNamespace(context=object()))
 
-        # The step after it ran.
-        apply.assert_awaited_once()
         self.assertEqual(
             logged.output,
             [

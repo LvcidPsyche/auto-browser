@@ -1,9 +1,8 @@
 """
 proxy_personas.py — Named proxy configuration management.
 
-Each proxy persona has a static server/credential set so that different
-agent sessions can be assigned distinct IPs — preventing shared network
-footprints that platforms use to link sessions and trigger bans.
+Each proxy persona holds a named server and credentials an administrator configures,
+so a session can use a chosen egress proxy.
 
 Persona file format (JSON at PROXY_PERSONA_FILE path):
   {

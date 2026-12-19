@@ -66,7 +66,6 @@ def _test_settings(tmp: str, **overrides: object) -> Settings:
         auth_root=str(Path(tmp) / "auth"),
         upload_root=str(Path(tmp) / "uploads"),
         enable_tracing=False,
-        stealth_enabled=False,
         network_inspector_enabled=False,
         **overrides,
     )

@@ -21,7 +21,6 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from ...action_errors import SessionNotFoundError
-from ...browser_scripts import apply_stealth
 from ...models import PROXY_URL_SCHEMES, resolve_totp_hosts, validate_url
 from ...network_inspector import NetworkInspector
 from ...session_ownership import may_use, verified_operator
@@ -323,11 +322,8 @@ class SessionCreation:
                 await context.tracing.start(screenshots=True, snapshots=True, sources=False)
 
             # On the context, before the first page exists: set on the first page
-            # alone, tabs opened later and popups got neither the stealth patches
-            # nor this timeout (they waited Playwright's 30 s default).
+            # alone, tabs opened later and popups waited Playwright's 30 s default.
             context.set_default_timeout(self.manager.settings.action_timeout_ms)
-            if self.manager.settings.stealth_enabled:
-                await apply_stealth(context)
             page = await context.new_page()
             if gate is not None:
                 # Owned from the first page, before anything navigates: its popups and tabs inherit it.
@@ -354,7 +350,7 @@ class SessionCreation:
                 shared_browser_process=runtime is None,
                 max_live_sessions_per_browser_node=1,
                 proxy_persona=proxy_persona,
-                user_agent=context_kwargs.get("user_agent"),  # the effective one: a stealth draw included
+                user_agent=context_kwargs.get("user_agent"),
                 last_auth_state_path=source_path if storage_state_path else None,
                 auth_profile_name=self.manager.auth_profiles.normalize_name(auth_profile) if auth_profile else None,
                 mouse_position=(
@@ -576,15 +572,8 @@ class SessionCreation:
             },
             "accept_downloads": True,
         }
-        effective_ua = user_agent or (
-            self.manager.settings.random_user_agent if self.manager.settings.stealth_enabled else None
-        )
-        if effective_ua:
-            kwargs["user_agent"] = effective_ua
-        if self.manager.settings.stealth_enabled:
-            kwargs.setdefault("timezone_id", "America/New_York")
-            kwargs.setdefault("locale", "en-US")
-            kwargs.setdefault("extra_http_headers", {"Accept-Language": "en-US,en;q=0.9"})
+        if user_agent:
+            kwargs["user_agent"] = user_agent
         if proxy_server:
             proxy_cfg: dict[str, Any] = {"server": proxy_server}
             if proxy_username:

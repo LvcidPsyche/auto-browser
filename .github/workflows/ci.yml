@@ -255,6 +255,15 @@ jobs:
           python -m build --wheel --outdir /tmp/wheelhouse packaging/auto-browser-mcp --dependency-constraints-txt controller/constraints.txt
       - name: build, pip and each wheel's backend are the versions the lock pins
         run: python scripts/check_wheel_build_tools.py controller/constraints.txt /tmp/wheelhouse/*.whl
+      - name: Check unpacked wheels for browser presentation overrides
+        run: |
+          rm -rf /tmp/wheel-unpacked
+          mkdir -p /tmp/wheel-unpacked
+          for whl in /tmp/wheelhouse/*.whl; do
+            name="$(basename "$whl" .whl)"
+            python -m zipfile -e "$whl" "/tmp/wheel-unpacked/$name"
+          done
+          python scripts/check_shipped_presentation.py /tmp/wheel-unpacked
       - name: The controller wheel ships the seccomp profile
         # app/browser_sandbox.py loads it from the package; setuptools ships only .py files unless told.
         run: |
@@ -280,11 +289,17 @@ jobs:
         # With the test tooling, which the image leaves out by default.
         run: INSTALL_DEV_DEPS=true docker compose build controller
 
+      - name: Check controller image files for browser presentation overrides
+        run: >-
+          docker compose run --no-deps --rm -T --entrypoint python
+          -v "$PWD/scripts/check_shipped_presentation.py:/tmp/check_shipped_presentation.py:ro"
+          controller /tmp/check_shipped_presentation.py /app/app /entrypoint.sh
+
       - name: Run controller unit tests
         # pytest, not `unittest discover`. unittest only collects unittest.TestCase
         # subclasses, so it silently ran 566 of 637 tests -- skipping test_1_0.py
         # (61: mesh Ed25519 identity/signing, peer registry, delegation policy,
-        # stealth, network inspector, CDP, workflow engine), test_pii_scrub.py (8)
+        # network inspector, CDP, workflow engine), test_pii_scrub.py (8)
         # and test_readiness.py (4) because they are pytest-style. The one job that
         # validates the shipped container was running zero PII and zero mesh-crypto
         # tests, and any new pytest-style file was excluded with no warning.
@@ -408,6 +423,26 @@ jobs:
         # The controller runs as the runner's uid here, not browser-node's 10001: a real Chromium download must
         # still be captured and read back by it.
         run: python3 scripts/smoke_download.py
+
+      - name: Verify managed browser automation signal (shared_browser_node)
+        run: |
+          api_port="$(docker compose port controller 8000 | awk -F: 'NF {print $NF}' | tail -n1)"
+          : "${api_port:?controller publishes no host port for the API (8000)}"
+          API_PORT="$api_port" python3 scripts/smoke_automation_signal.py
+
+      - name: Check browser-node image files for browser presentation overrides
+        run: >-
+          docker run --rm --entrypoint python3
+          -v "$PWD/scripts/check_shipped_presentation.py:/tmp/check_shipped_presentation.py:ro"
+          "$(docker compose images -q browser-node)"
+          /tmp/check_shipped_presentation.py
+          /entrypoint.sh
+          /opt/browser-node/server.mjs
+          /opt/browser-node/sandbox.mjs
+          /opt/browser-node/sandbox-report.mjs
+          /opt/browser-node/novnc_origin.py
+          /etc/chromium/policies/managed/auto-browser.json
+          /etc/opt/chrome_for_testing/policies/managed/auto-browser.json
 
       - name: Check browser-node serves VNC only through noVNC
         # x11vnc listened on TCP 5900, where libvncserver takes a WebSocket from any

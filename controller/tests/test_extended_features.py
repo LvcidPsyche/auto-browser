@@ -21,6 +21,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from pydantic import ValidationError
+
 from app import events as _events
 from app.browser.services import BrowserAuthProfileService, BrowserDiagnosticsService
 from app.config import Settings
@@ -217,9 +219,10 @@ class TestNewConfigSettings(unittest.TestCase):
         s = Settings()
         self.assertAlmostEqual(s.sse_keepalive_seconds, 15.0)
 
-    def test_stealth_default_disabled(self) -> None:
-        s = Settings()
-        self.assertFalse(s.stealth_enabled)
+    def test_stealth_enabled_true_refuses_startup(self) -> None:
+        with patch.dict(os.environ, {"STEALTH_ENABLED": "true"}, clear=False):
+            with self.assertRaises(ValidationError):
+                Settings(_env_file=None)
 
     def test_approval_webhook_url_from_env(self) -> None:
         with patch.dict(os.environ, {"APPROVAL_WEBHOOK_URL": "https://hooks.example.com/1"}):

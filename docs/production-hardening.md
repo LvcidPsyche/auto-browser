@@ -449,7 +449,6 @@ Ship Auto Browser as a safe **single-tenant private beta** first, then harden to
     time is read, and is not named.
 - Containerized CI for controller tests + compose validation
 - A deployment/runbook document with exact credential handoff steps
-- `STEALTH_ENABLED=false`
 
 ## Non-goals for this phase
 
