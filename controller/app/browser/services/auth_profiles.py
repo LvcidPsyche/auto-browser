@@ -13,7 +13,6 @@ import weakref
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlparse
 
 from ...approval_execution import tool_call_effect_started
 from ...audit import get_current_operator
@@ -271,25 +270,6 @@ class BrowserAuthProfileService:
         except Exception:
             logger.exception("witness: failed to record %s receipt for profile %s", action, profile_name)
 
-    @staticmethod
-    def _host_matches(host: str, *domains: str) -> bool:
-        host = host.lower().rstrip(".")
-        for domain in domains:
-            domain = domain.lower().rstrip(".")
-            if host == domain or host.endswith("." + domain):
-                return True
-        return False
-
-    def current_platform(self, session: "BrowserSession") -> str | None:
-        host = (urlparse(session.page.url).hostname or "").lower()
-        if self._host_matches(host, "instagram.com"):
-            return "instagram"
-        if self._host_matches(host, "linkedin.com"):
-            return "linkedin"
-        if self._host_matches(host, "outlook.live.com", "outlook.office.com", "outlook.office365.com"):
-            return "outlook"
-        return None
-
     def session_auth_state_info(self, session: "BrowserSession") -> dict[str, Any]:
         info = self.manager.auth_state.inspect(session.last_auth_state_path)
         info["session_auth_root"] = str(session.auth_dir)
@@ -429,7 +409,6 @@ class BrowserAuthProfileService:
                 "saved_from_session_id": session.id,
                 "saved_from_url": saved_from_url,
                 "saved_from_title": saved_from_title,
-                "platform": self.current_platform(session),
             }
             if owner:
                 profile_payload["owner"] = owner

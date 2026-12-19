@@ -32,7 +32,6 @@ def register_extensions(app) -> None:
     _init_mesh(app)
     _init_harness(app)
     _init_network_stores(app)
-    _disable_extracted_social_state(app)
     _init_curator(app)
     _register_session_hooks(app)
     logger.info("startup.extensions: optional subsystems registered")
@@ -238,21 +237,6 @@ def _build_mesh_tool_gateway(app):
         return result
 
     return _call
-
-
-# ---------------------------------------------------------------------------
-# Extracted social/Veo3 state
-# ---------------------------------------------------------------------------
-
-
-def _disable_extracted_social_state(app) -> None:
-    """Keep removed social/Veo3 app.state names inert for old extensions/tests."""
-    app.state.youtube_client = None
-    app.state.instagram_client = None
-    app.state.reddit_client = None
-    app.state.veo3_client = None
-    app.state.viral_engine = None
-    logger.info("startup.social: social/Veo3 integrations are extracted from the controller")
 
 
 def _register_session_hooks(app) -> None:

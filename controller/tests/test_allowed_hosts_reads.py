@@ -350,7 +350,6 @@ async def test_a_saved_auth_profile_has_no_title_when_its_page_moved_while_it_wa
     session = read_session(manager, kind, tmp_path)
     session.last_auth_state_path, session.auth_profile_name = None, None
     manager.auth_state.write_storage_state = AsyncMock(side_effect=write_empty_state)
-    manager.auth_profiles.current_platform = lambda _session: "test"
 
     saved = await manager.auth_profiles.save_for_session(session, "p1")
 
@@ -918,7 +917,6 @@ async def test_a_saved_auth_profile_records_a_refused_page_by_its_origin(tmp_pat
     session = refused_session(manager, tmp_path)
     session.last_auth_state_path, session.auth_profile_name = None, None
     manager.auth_state.write_storage_state = AsyncMock(side_effect=write_empty_state)
-    manager.auth_profiles.current_platform = lambda _session: "test"
 
     saved = await manager.auth_profiles.save_for_session(session, "p1")
 
