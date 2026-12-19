@@ -509,7 +509,7 @@ class BrowserSessionService(SessionCreation):
                 start_url=start_url,
                 storage_state_path=auth_info["path"],
                 proxy_persona=proxy_persona or session.proxy_persona,
-                user_agent=user_agent or session.user_agent,
+                user_agent=session.user_agent if user_agent is None else user_agent,
                 protection_mode=protection_mode or session.protection_mode,
                 totp_secret=session.totp_secret,
                 totp_hosts=list(session.totp_hosts) or None,
@@ -617,6 +617,9 @@ class BrowserSessionService(SessionCreation):
             # Launched by the controller (not an attach mode), and gated before its first context.
             await manager.request_gates.attach(headed_browser, attach_mode=False)
             gate = await manager.request_gates.require(headed_browser)
+            shadow_ua = await self._resolve_agent_user_agent(headed_browser, None)
+            if shadow_ua:
+                context_kwargs["user_agent"] = shadow_ua
             context = await headed_browser.new_context(**context_kwargs)
             # On the context, as in create_session: every tab and popup inherits the timeout.
             context.set_default_timeout(manager.settings.action_timeout_ms)
@@ -639,6 +642,7 @@ class BrowserSessionService(SessionCreation):
                 browser=headed_browser,
                 owns_browser=True,
                 headless=False,
+                user_agent=context_kwargs.get("user_agent"),
                 # Same logins as the source, so the same operator and nobody else.
                 owner=session.owner,
                 gate_context_id=gate_context_id,

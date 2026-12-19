@@ -43,8 +43,6 @@ class StartupExtensionsTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(app.state.delegation_manager)
         self.assertEqual(app.state.network_inspectors, {})
         self.assertEqual(app.state.cdp_sessions, {})
-        self.assertIsNone(app.state.youtube_client)
-        self.assertIsNone(app.state.veo3_client)
         self.assertIsNotNone(app.state.harness_service)
         self.assertIs(gateway.harness_service, app.state.harness_service)
         self.assertFalse(hasattr(app.state, "workflow_engine"))

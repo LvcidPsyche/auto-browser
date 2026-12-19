@@ -1092,6 +1092,19 @@ If `METRICS_ENABLED=false`, skip the `/metrics` check; the endpoint returns `404
 With `API_ADMIN_OPERATORS` set, `/readiness` and `/maintenance/status` answer `403` to the shared token: send a
 listed operator's named token (see [production hardening](./production-hardening.md)).
 
+## Identified agent mode (AGENT_IDENTITY)
+
+For sites that ask automated clients to identify themselves, set `AGENT_IDENTITY=<name>` (matching
+`[A-Za-z0-9._-]{1,64}`):
+
+- Every session appends `Agent/<name>` to the browser's own `User-Agent` across initial navigations, redirects,
+  new tabs, popups, forked sessions, and shadow sessions, so the HTTP `User-Agent` header and `navigator.userAgent`
+  agree.
+- An explicit `user_agent` override on session creation or fork must include the `Agent/<name>` token or it is
+  refused.
+- Setting `AGENT_IDENTITY` switches pointer and keyboard input to direct mode (`HUMAN_LIKE_INPUT=false`). Explicitly
+  setting `HUMAN_LIKE_INPUT=true` alongside `AGENT_IDENTITY` refuses startup.
+
 ## Stopping the controller
 
 `docker compose stop` and `restart` send the controller SIGTERM. uvicorn stops taking connections and waits up to 5

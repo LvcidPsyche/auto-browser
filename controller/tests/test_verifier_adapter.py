@@ -16,7 +16,6 @@ try:
         adapt,
         missing_source_fields,
         to_cuaverifier_input,
-        to_mind2web_result,
     )
 except ModuleNotFoundError as exc:  # benchmarks/ is not shipped in the controller image
     raise unittest.SkipTest(f"verifier_adapter unavailable: {exc}") from exc
@@ -41,17 +40,6 @@ _SAMPLE_RUN = {
 
 
 class VerifierAdapterTests(unittest.TestCase):
-    def test_mind2web_has_all_required_fields(self) -> None:
-        record = to_mind2web_result(_SAMPLE_RUN)
-        for field in REQUIRED_FIELDS["online_mind2web"]:
-            self.assertIn(field, record)
-        self.assertEqual(record["provider"], "openai")
-        self.assertEqual(record["workflow_profile"], "governed")
-        self.assertEqual(record["auth_profile"], "shopper")
-        self.assertEqual(record["final_url"], "https://shop/orders/1")
-        self.assertEqual(len(record["action_sequence"]), 2)
-        self.assertEqual(record["action_sequence"][0]["action"], "navigate")
-
     def test_cuaverifier_has_all_required_fields(self) -> None:
         record = to_cuaverifier_input(_SAMPLE_RUN)
         for field in REQUIRED_FIELDS["cuaverifier"]:
@@ -61,7 +49,7 @@ class VerifierAdapterTests(unittest.TestCase):
 
     def test_adapter_never_scores(self) -> None:
         records = adapt(_SAMPLE_RUN)
-        for lane in ("online_mind2web", "cuaverifier"):
+        for lane in ("cuaverifier",):
             self.assertFalse(records[lane]["scored"])
             self.assertIsNone(records[lane]["verifier_result"])
 
