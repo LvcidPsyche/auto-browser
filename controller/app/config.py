@@ -2,13 +2,14 @@ import logging
 import math
 import os
 import posixpath
+import re
 import string
 from functools import lru_cache
 from pathlib import PurePosixPath
 from typing import Literal
 from zoneinfo import ZoneInfo
 
-from pydantic import AliasChoices, Field, ValidationInfo, field_validator
+from pydantic import AliasChoices, Field, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .browser_sandbox import SECCOMP_PROFILE_PATH
@@ -22,6 +23,8 @@ ANTHROPIC_DEFAULT_BASE_URL = "https://api.anthropic.com/v1"
 
 # Legacy boolean true spellings accepted by Pydantic's bool parser for retired boolean settings.
 _RETIRED_TRUE_VALUES = frozenset({"1", "on", "t", "true", "y", "yes"})
+# Allowed shape for AGENT_IDENTITY when identifying automated clients via User-Agent.
+AGENT_IDENTITY_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 # The largest MESH_TIMESTAMP_WINDOW, in seconds. A nonce is kept for up to two windows, so at the default request rate
 # limit one address can hold about four times the window in seconds of them: about 1,000 here, one peer's share of the
@@ -421,6 +424,9 @@ class Settings(BaseSettings):
     human_typing_min_delay_ms: int = Field(40, alias="HUMAN_TYPING_MIN_DELAY_MS")
     human_typing_max_delay_ms: int = Field(130, alias="HUMAN_TYPING_MAX_DELAY_MS")
     human_like_input: bool = Field(True, alias="HUMAN_LIKE_INPUT")
+    # Optional client identifier appended to the browser User-Agent as Agent/<name>
+    # for sites that ask automated clients to identify themselves.
+    agent_identity: str | None = Field(None, alias="AGENT_IDENTITY")
 
     # Retired settings kept as raw unaliased fields only so startup validation can diagnose them.
     stealth_enabled: str | None = Field(
@@ -561,6 +567,31 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return value.strip() or None
         return value
+
+    @field_validator("agent_identity", mode="before")
+    @classmethod
+    def _validate_agent_identity(cls, value: object) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("AGENT_IDENTITY must match [A-Za-z0-9._-]{1,64}")
+        text = value.strip()
+        if not text:
+            return None
+        if not AGENT_IDENTITY_PATTERN.fullmatch(text):
+            raise ValueError("AGENT_IDENTITY must match [A-Za-z0-9._-]{1,64}")
+        return text
+
+    @model_validator(mode="after")
+    def _enforce_agent_identity_pacing(self) -> "Settings":
+        if self.agent_identity:
+            if "human_like_input" in self.model_fields_set and self.human_like_input:
+                raise ValueError(
+                    "HUMAN_LIKE_INPUT=true cannot be combined with AGENT_IDENTITY; "
+                    "unset HUMAN_LIKE_INPUT or set it to false."
+                )
+            self.human_like_input = False
+        return self
 
     @field_validator("stealth_enabled", "stealth_profile", "user_agent_pool", mode="before")
     @classmethod

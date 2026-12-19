@@ -63,6 +63,7 @@ OTHER_DEVTOOLS_METHODS = frozenset(
     {
         "Accessibility.getFullAXTree",
         "Animation.getPlaybackRate",
+        "Browser.getVersion",
         "CSS.disable",
         "CSS.enable",
         "CSS.getComputedStyleForNode",

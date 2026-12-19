@@ -8,12 +8,14 @@ A mixin of BrowserSessionService (sessions.py), which holds what creation shares
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ipaddress
 import logging
 import os
 import re
 import shutil
 import sys
+import weakref
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -41,6 +43,18 @@ logger = logging.getLogger(__name__)
 # named like one is treated as that session's directory (see uploads._require_directory_access).
 SESSION_ID_HEX_DIGITS = 12
 _SESSION_ID_SHAPE = re.compile(rf"[0-9a-f]{{{SESSION_ID_HEX_DIGITS}}}")
+AGENT_UA_PREFIX = "Agent/"
+_BROWSER_VERSION_TIMEOUT_SECONDS = 5.0
+
+
+def _has_agent_identity_token(user_agent: str, identity: str) -> bool:
+    token = f"{AGENT_UA_PREFIX}{identity}"
+    return re.search(rf"(?:^|\s){re.escape(token)}(?:\s|$)", user_agent) is not None
+
+
+def _validate_agent_user_agent(user_agent: str | None, identity: str | None) -> None:
+    if identity and user_agent is not None and not _has_agent_identity_token(user_agent, identity):
+        raise ValueError(f"user_agent must include '{AGENT_UA_PREFIX}{identity}' when AGENT_IDENTITY is set")
 
 
 # Schemes Chromium actually routes through a proxy server (measured on Chromium 159: `socks5://` sends the
@@ -239,6 +253,7 @@ class SessionCreation:
             raise ValueError("Provide auth_profile or storage_state_path, not both")
         if proxy_persona and any((request_proxy_server, request_proxy_username, request_proxy_password)):
             raise ValueError("Provide proxy_persona or explicit proxy_server credentials, not both")
+        _validate_agent_user_agent(user_agent, getattr(self.manager.settings, "agent_identity", None))
         if request_proxy_server:
             canonical_request_proxy = _allow_and_canonicalize_proxy_server(
                 request_proxy_server, self.manager.settings.allowed_proxy_hosts
@@ -315,6 +330,9 @@ class SessionCreation:
             # removes them again (cleanup_failed).
             artifact_dir, auth_dir, upload_dir = self.prepare_dirs(session_id)
             browser, runtime = await self.manager._acquire_session_browser(session_id)
+            effective_ua = await self._resolve_agent_user_agent(browser, user_agent)
+            if effective_ua:
+                context_kwargs["user_agent"] = effective_ua
             # Before the first context: no session runs on a browser without its pre-request gate.
             gate = await self.manager.request_gates.require(browser)
             context = await browser.new_context(**context_kwargs)
@@ -557,6 +575,53 @@ class SessionCreation:
                     "so only one live workflow is allowed unless you switch to docker_ephemeral isolation."
                 )
             raise SessionLimitError(message)
+
+    async def _browser_user_agent(self, browser: Any) -> str:
+        """Read and cache the browser's native User-Agent once per Browser instance via CDP."""
+        cache = getattr(self, "_browser_user_agents", None)
+        if cache is None:
+            cache = weakref.WeakKeyDictionary()
+            self._browser_user_agents = cache
+        cached = cache.get(browser)
+        if cached:
+            return cached
+        locks = getattr(self, "_browser_ua_locks", None)
+        if locks is None:
+            locks = weakref.WeakKeyDictionary()
+            self._browser_ua_locks = locks
+        lock = locks.get(browser)
+        if lock is None:
+            lock = asyncio.Lock()
+            locks[browser] = lock
+        async with lock:
+            cached = cache.get(browser)
+            if cached:
+                return cached
+            cdp = await browser.new_browser_cdp_session()
+            try:
+                version_info = await asyncio.wait_for(
+                    cdp.send("Browser.getVersion"),
+                    timeout=_BROWSER_VERSION_TIMEOUT_SECONDS,
+                )
+            finally:
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(cdp.detach(), timeout=2.0)
+            ua = str((version_info or {}).get("userAgent") or "").strip()
+            if not ua:
+                raise RuntimeError("Browser.getVersion did not return a User-Agent string")
+            cache[browser] = ua
+            return ua
+
+    async def _resolve_agent_user_agent(self, browser: Any, user_agent: str | None) -> str | None:
+        identity = getattr(self.manager.settings, "agent_identity", None)
+        if not identity:
+            return user_agent
+        if user_agent is not None:
+            _validate_agent_user_agent(user_agent, identity)
+            return user_agent
+        base_ua = await self._browser_user_agent(browser)
+        token = f"{AGENT_UA_PREFIX}{identity}"
+        return base_ua if _has_agent_identity_token(base_ua, identity) else f"{base_ua} {token}"
 
     def build_context_kwargs(
         self,
