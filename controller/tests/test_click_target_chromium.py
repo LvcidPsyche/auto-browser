@@ -2071,17 +2071,15 @@ async def test_a_button_the_page_turns_off_while_the_pointer_is_on_its_way_is_wa
     off_for_ms = [400]
     real = actions_module.BrowserActionService.pause_before_press
 
-    async def turned_off_in_the_pause() -> None:
-        await real()
+    async def turned_off_in_the_pause(service: actions_module.BrowserActionService) -> None:
+        await real(service)
         await pages.pop().evaluate(
             "(ms) => { const go = document.querySelector('#go'); go.disabled = true; "
             "setTimeout(() => { go.disabled = false }, ms) }",
             off_for_ms[0],
         )
 
-    monkeypatch.setattr(
-        actions_module.BrowserActionService, "pause_before_press", staticmethod(turned_off_in_the_pause)
-    )
+    monkeypatch.setattr(actions_module.BrowserActionService, "pause_before_press", turned_off_in_the_pause)
 
     async def click(env: Any, session_id: str) -> None:
         pages.append(env.page(session_id))

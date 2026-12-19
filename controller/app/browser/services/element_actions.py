@@ -1,11 +1,12 @@
 """Pointer and keyboard input for an element named by element_id, guarded by checks on that element.
 
-The pointer still moves along the human-like path, to a point inside the
-element's visible part, and the 30-120 ms pause still comes before the press,
-but the hit test runs after the pause, on the registered element in the
-isolated world, right before the mouse goes down. Anything outside the element
-at the pointer (a cover, a label for it, an embedded frame) is a refusal, not a
-click: there is no fallback to a Playwright click.
+With HUMAN_LIKE_INPUT=true (the default), the pointer moves along the human-like
+path to a point inside the element's visible part and pauses before the press;
+with HUMAN_LIKE_INPUT=false, it moves directly to the centre without randomized
+jitter or pause. In both modes, the hit test runs right before the mouse goes
+down, on the registered element in the isolated world. Anything outside the
+element at the pointer (a cover, a label for it, an embedded frame) is a refusal,
+not a click: there is no fallback to a Playwright click.
 """
 
 from __future__ import annotations
@@ -68,7 +69,8 @@ class ElementActions:
             rect = None  # covered, disabled or hidden: focus it without clicking anything
         if rect is not None:
             await self._press_on(session, element, rect)
-            await asyncio.sleep(0.05 + random.random() * 0.1)
+            human_like = getattr(self._actions, "human_like_input", True)
+            await asyncio.sleep(0.05 + random.random() * 0.1 if human_like else 0.05)
         if await element.has_focus():
             return
         await element.focus()
@@ -89,7 +91,8 @@ class ElementActions:
         self, session: "BrowserSession", element: ElementTarget, rect: dict[str, float]
     ) -> dict[str, Any] | None:
         """Move into the pointer rect, pause, and press only if nothing covers the element there; returns the cover."""
-        x, y = _jittered(rect)
+        human_like = getattr(self._actions, "human_like_input", True)
+        x, y = _jittered(rect) if human_like else centre(rect)
         await self._actions.move_mouse_human_like(session, x, y)
         await self._actions.pause_before_press()
         cover = await element.cover_at(x, y)

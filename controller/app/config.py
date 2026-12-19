@@ -420,6 +420,7 @@ class Settings(BaseSettings):
     # Interaction pacing
     human_typing_min_delay_ms: int = Field(40, alias="HUMAN_TYPING_MIN_DELAY_MS")
     human_typing_max_delay_ms: int = Field(130, alias="HUMAN_TYPING_MAX_DELAY_MS")
+    human_like_input: bool = Field(True, alias="HUMAN_LIKE_INPUT")
 
     # Retired settings kept as raw unaliased fields only so startup validation can diagnose them.
     stealth_enabled: str | None = Field(

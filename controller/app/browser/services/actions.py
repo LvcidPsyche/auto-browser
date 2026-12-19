@@ -1792,8 +1792,30 @@ class BrowserActionService:
             return None
         return (float(box["x"] + box["width"] / 2), float(box["y"] + box["height"] / 2))
 
+    @property
+    def human_like_input(self) -> bool:
+        """Whether pointer and keyboard actions use randomized human-like pacing."""
+        settings = getattr(self.manager, "settings", None)
+        return bool(getattr(settings, "human_like_input", True))
+
     async def move_mouse_human_like(self, session: "BrowserSession", x: float, y: float) -> None:
         start = session.mouse_position
+        if not self.human_like_input:
+            if start is None:
+                start = (
+                    self.manager.settings.default_viewport_width / 2,
+                    self.manager.settings.default_viewport_height / 2,
+                )
+                await session.page.mouse.move(start[0], start[1])
+                session.mouse_position = start
+            start_x, start_y = start
+            steps = 10
+            for step in range(1, steps + 1):
+                t = step / steps
+                await session.page.mouse.move(start_x + (x - start_x) * t, start_y + (y - start_y) * t)
+            session.mouse_position = (x, y)
+            return
+
         if start is None:
             start = (
                 self.manager.settings.default_viewport_width / 2 + random.randint(-120, 120),
@@ -1837,6 +1859,11 @@ class BrowserActionService:
         and the pause before the press is over; when the elements differ, or cannot be compared, the pointer
         goes to the point itself.
         """
+        if not self.human_like_input:
+            await self.move_mouse_human_like(session, x, y)
+            await self.pause_before_press()
+            await self.press_mouse(session, x, y)
+            return
         jitter_x = x + random.uniform(-JITTER_PX, JITTER_PX)
         jitter_y = y + random.uniform(-JITTER_PX, JITTER_PX)
         await self.move_mouse_human_like(session, jitter_x, jitter_y)
@@ -1846,10 +1873,10 @@ class BrowserActionService:
             await session.page.mouse.move(x, y)
         await self.press_mouse(session, jitter_x, jitter_y)
 
-    @staticmethod
-    async def pause_before_press() -> None:
+    async def pause_before_press(self) -> None:
         """The pause between the pointer arriving and the press; any hit test runs after it."""
-        await asyncio.sleep(random.uniform(0.03, 0.12))
+        if self.human_like_input:
+            await asyncio.sleep(random.uniform(0.03, 0.12))
 
     async def press_mouse(self, session: "BrowserSession", x: float, y: float) -> None:
         """Press and release at (x, y), where the pointer is. For an action whose target is read, what is under
@@ -1859,7 +1886,8 @@ class BrowserActionService:
             await refuse_press_not_asked_about(self.manager.element_ids, session.page, x, y, session_id=session.id)
         try:
             await session.page.mouse.down()
-            await asyncio.sleep(random.uniform(0.02, 0.08))
+            if self.human_like_input:
+                await asyncio.sleep(random.uniform(0.02, 0.08))
         except BaseException as exc:
             # Cancelled or failed with the button perhaps down (also where down() never answered): let it go, as a
             # drag does, or the page keeps it pressed for whatever runs next. A cancel in the pause, from a client
@@ -1907,8 +1935,11 @@ class BrowserActionService:
         """
         budget = budget or self._budget()
         await self._checks_of_a_click(locator, budget)
-        x = coords[0] + random.uniform(-JITTER_PX, JITTER_PX)
-        y = coords[1] + random.uniform(-JITTER_PX, JITTER_PX)
+        if self.human_like_input:
+            x = coords[0] + random.uniform(-JITTER_PX, JITTER_PX)
+            y = coords[1] + random.uniform(-JITTER_PX, JITTER_PX)
+        else:
+            x, y = coords
         await self.move_mouse_human_like(session, x, y)
         await self.pause_before_press()
         # Bounded at POINTER_CHECK_TIMEOUT_MS in all: its no, or its timeout, hands the click to Playwright's placing,
@@ -2238,7 +2269,7 @@ class BrowserActionService:
             await self.click_as_playwright_places_it(session, locator)
         else:
             await self.click_locator_human_like(session, locator, coords, budget=_Budget(FOCUS_CLICK_TIMEOUT_MS))
-        await asyncio.sleep(0.05 + random.random() * 0.1)
+        await asyncio.sleep(0.05 + random.random() * 0.1 if self.human_like_input else 0.05)
 
     async def focus_verified(self, session: "BrowserSession", locator: Any, *, action: str) -> None:
         """Put keyboard focus in `locator` and prove it is there before anything is typed.
@@ -2285,6 +2316,19 @@ class BrowserActionService:
         the key's own step (_sent_while), and before each part of the rest inserted past the budget: where it says
         no, the typing stops there, and this answers False. One budget for the whole text: the TOTP autofill, which
         checks its host before each digit, gave each digit a budget of its own by typing it in a call of its own."""
+        loop = asyncio.get_running_loop()
+        if not self.human_like_input:
+            deadline = loop.time() + HUMAN_TYPING_BUDGET_SECONDS
+            for index, char in enumerate(text):
+                if loop.time() >= deadline:
+                    return await self._insert_rest(page, text[index:], deadline, keeps_on)
+                timeout = max(deadline - loop.time(), HUMAN_TYPING_STEP_FLOOR_SECONDS)
+                if not await self._typing_step(
+                    _sent_while(keeps_on, lambda char=char: page.keyboard.type(char)), timeout
+                ):
+                    return False
+            return True
+
         delays_ms: list[int] = []
         for index in range(len(text)):
             delay_ms = random.randint(
@@ -2299,7 +2343,6 @@ class BrowserActionService:
         # rest is inserted as plain text, with each newline or carriage return in it still pressed as Enter
         # (_insert_rest), all within one shared cutoff.
         scale = min(1.0, HUMAN_TYPING_BUDGET_SECONDS * 1000 / max(sum(delays_ms), 1))
-        loop = asyncio.get_running_loop()
         deadline = loop.time() + HUMAN_TYPING_BUDGET_SECONDS
         for index, (char, delay_ms) in enumerate(zip(text, delays_ms)):
             if loop.time() >= deadline:
