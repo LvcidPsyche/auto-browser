@@ -4,6 +4,27 @@ All notable changes to auto-browser are documented here.
 
 ## [Unreleased]
 
+## [1.20.0] — 2026-12-18
+
+A minor release over 1.19.2. Removes the optional browser presentation overrides and adds `HUMAN_LIKE_INPUT` and `AGENT_IDENTITY` settings, along with site-specific metadata cleanups and controller dependency updates. Update the controller and browser-node images together; all packages move to `1.20.0`, with the client, LangChain, and MCP bridge packages changing only in version (and the MCP metapackage's matching `auto-browser-client>=1.20.0` floor).
+
+### Upgrade notes
+
+- **`STEALTH_ENABLED`, `STEALTH_PROFILE`, and `USER_AGENT_POOL` are removed**, along with the browser overrides they set. Setting `STEALTH_ENABLED` to a true value stops startup and names the setting to remove; any other value of these three settings is ignored with a warning.
+- **Sessions use the browser's own user agent, time zone, and locale.** Passing `user_agent` on session create or fork still sets the session's user agent.
+- **`HUMAN_LIKE_INPUT=false` switches pointer moves, clicks, focus, and typing to direct mode;** the default (`true`) is unchanged. Setting `AGENT_IDENTITY` also selects direct mode and refuses an explicit `HUMAN_LIKE_INPUT=true`. Update both the controller and browser-node images together.
+
+### Added
+
+- **`HUMAN_LIKE_INPUT` (#319).** Set `HUMAN_LIKE_INPUT=false` for direct pointer movement, clicks, focus, and typing without randomized offsets or inter-key pauses while keeping focus checks, actionability checks, and typing-budget limits.
+- **`AGENT_IDENTITY` (#320).** Set `AGENT_IDENTITY=<name>` (`[A-Za-z0-9._-]{1,64}`) to append `Agent/<name>` to the browser's native User-Agent on new, forked, and shadow sessions, require explicit `user_agent` overrides to include that token, and use direct input mode.
+
+### Changed
+
+- **Optional browser presentation overrides removed (#317).** Removed `STEALTH_ENABLED`, `STEALTH_PROFILE`, `USER_AGENT_POOL`, and the associated controller and browser-node presentation overrides.
+- **Site-specific metadata and benchmark cleanups (#321).** Auth profile saves no longer write a `platform` field (existing saved metadata keys remain readable), unused startup extension state was removed, and the Mind2Web benchmark adapter lane was removed.
+- **Controller dependency updates (#318).** Updated 21 pinned Python minor and patch dependencies in `controller/requirements.txt`, `controller/requirements-dev.txt`, and `controller/constraints.txt`.
+
 ## [1.19.2] — 2026-12-18
 
 A patch release over 1.19.1. An operator's rejection pauses the agent's own approvals across the controller, and a
