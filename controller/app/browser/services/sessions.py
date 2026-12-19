@@ -509,7 +509,7 @@ class BrowserSessionService(SessionCreation):
                 start_url=start_url,
                 storage_state_path=auth_info["path"],
                 proxy_persona=proxy_persona or session.proxy_persona,
-                user_agent=user_agent or session.user_agent,
+                user_agent=session.user_agent if user_agent is None else user_agent,
                 protection_mode=protection_mode or session.protection_mode,
                 totp_secret=session.totp_secret,
                 totp_hosts=list(session.totp_hosts) or None,

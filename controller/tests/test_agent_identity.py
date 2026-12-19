@@ -166,11 +166,12 @@ class AgentIdentitySessionTests(unittest.IsolatedAsyncioTestCase):
         ok_id = (await self.manager.create_session(name="ok", user_agent="Custom/1.0 Agent/ops-agent"))["id"]
         self.assertEqual(self.manager.sessions[ok_id].user_agent, "Custom/1.0 Agent/ops-agent")
 
-        # Fork with an explicit UA lacking the token is also refused.
+        # Fork with an explicit UA lacking the token (including empty string) is also refused.
         source = self.manager.sessions[ok_id]
         source.context.storage_state = AsyncMock(return_value={"cookies": [], "origins": []})
-        with self.assertRaises(ValueError):
-            await self.manager.fork_session(ok_id, user_agent="ForkWithoutToken/1.0")
+        for bad_fork_ua in ("", "ForkWithoutToken/1.0"):
+            with self.subTest(fork_user_agent=bad_fork_ua), self.assertRaises(ValueError):
+                await self.manager.fork_session(ok_id, user_agent=bad_fork_ua)
 
 
 if __name__ == "__main__":
