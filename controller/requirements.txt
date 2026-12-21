@@ -9,9 +9,9 @@
 # flattened Route objects. Never enumerate app.routes expecting .path -- use
 # app.openapi() or a request. The upper bound keeps minor bumps reviewed;
 # Dependabot moves it, so it is deliberately not restated as a number here.
-fastapi>=0.168.1,<0.169
+fastapi>=0.168.3,<0.169
 starlette==1.10.0
-uvicorn[standard]==0.57.0
+uvicorn[standard]==0.58.0
 playwright==1.65.2
 pydantic-settings==2.16.4
 # pydantic and typing-inspection come in through pydantic-settings and FastAPI, and click through uvicorn. Pinned for
