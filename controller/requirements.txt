@@ -9,9 +9,9 @@
 # flattened Route objects. Never enumerate app.routes expecting .path -- use
 # app.openapi() or a request. The upper bound keeps minor bumps reviewed;
 # Dependabot moves it, so it is deliberately not restated as a number here.
-fastapi>=0.168.1,<0.169
-starlette==1.10.0
-uvicorn[standard]==0.57.0
+fastapi>=0.168.4,<0.169
+starlette==1.11.2
+uvicorn[standard]==0.58.0
 playwright==1.65.2
 pydantic-settings==2.16.4
 # pydantic and typing-inspection come in through pydantic-settings and FastAPI, and click through uvicorn. Pinned for
@@ -31,5 +31,5 @@ pytesseract==0.3.13
 docker==7.2.0
 prometheus-client==0.27.0
 pyotp==2.12.5
-apscheduler==3.11.3
+apscheduler==3.11.4
 tomli==2.4.1; python_version < "3.11"
